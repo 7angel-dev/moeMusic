@@ -478,18 +478,7 @@ impl MoeMusicGuiApp {
     }
 
     fn filtered_library_tracks(&self) -> Vec<TrackMeta> {
-        let query = if self.search_source == SearchSourceFilter::Local
-            || (self.mode == ViewMode::Library && !self.search_input.trim().is_empty())
-        {
-            if !self.library_filter.trim().is_empty() {
-                self.library_filter.trim()
-            } else {
-                self.search_input.trim()
-            }
-        } else {
-            self.library_filter.trim()
-        };
-        let needle = query.to_ascii_lowercase();
+        let needle = self.library_filter.trim().to_ascii_lowercase();
 
         self.library
             .tracks
@@ -1313,10 +1302,6 @@ impl MoeMusicGuiApp {
     fn trigger_search(&mut self) {
         let query = self.search_input.trim().to_owned();
         if query.is_empty() {
-            if self.search_source == SearchSourceFilter::Local || self.mode == ViewMode::Library {
-                self.library_filter.clear();
-                return;
-            }
             self.status_is_error = true;
             self.status_message = self.texts().msg_enter_search_query.to_owned();
             return;
@@ -1372,20 +1357,6 @@ impl MoeMusicGuiApp {
             let _ = self
                 .cmd_tx
                 .send(BackendCommand::DownloadSearchItem { item });
-            return;
-        }
-
-        if self.search_source == SearchSourceFilter::Local {
-            self.mode = ViewMode::Library;
-            self.previous_mode = ViewMode::Library;
-            self.library_filter = query.clone();
-            self.library_group = LibraryGroupSelection::AllTracks;
-            self.library_left_idx = 0;
-            self.library_track_selected = Some(0);
-            self.active_pane = ActivePane::RightDetails;
-            let count = self.filtered_library_tracks().len();
-            self.status_is_error = false;
-            self.status_message = format!("Local search '{query}': {count} matching tracks");
             return;
         }
 
@@ -1787,9 +1758,17 @@ impl MoeMusicGuiApp {
 
                     let search_btn_width = 72.0;
                     let source_pills_width = 204.0;
-                    let input_width =
-                        (ui.available_width() - search_btn_width - source_pills_width - 20.0)
-                            .max(80.0);
+                    let clear_btn_width = if self.search_input.is_empty() {
+                        0.0
+                    } else {
+                        24.0
+                    };
+                    let input_width = (ui.available_width()
+                        - search_btn_width
+                        - source_pills_width
+                        - clear_btn_width
+                        - 20.0)
+                        .max(80.0);
 
                     let edit = egui::TextEdit::singleline(&mut self.search_input)
                         .id(egui::Id::new("search_input"))
@@ -1799,15 +1778,21 @@ impl MoeMusicGuiApp {
                     if search_resp.gained_focus() || search_resp.has_focus() {
                         self.active_pane = ActivePane::SearchInput;
                     }
-                    if search_resp.changed()
-                        && (self.search_source == SearchSourceFilter::Local
-                            || self.mode == ViewMode::Library)
-                    {
-                        self.library_filter = self.search_input.clone();
-                        self.library_track_selected = Some(0);
-                    }
                     if search_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
                         self.trigger_search();
+                    }
+
+                    if !self.search_input.is_empty() {
+                        let clear_btn = egui::Button::new(
+                            RichText::new("×").color(palette.text_muted).strong(),
+                        )
+                        .fill(palette.bg_recessed)
+                        .stroke(border_stroke(palette.border))
+                        .corner_radius(CornerRadius::ZERO)
+                        .min_size(Vec2::new(20.0, 22.0));
+                        if ui.add(clear_btn).clicked() {
+                            self.search_input.clear();
+                        }
                     }
 
                     let search_btn = egui::Button::new(
@@ -1834,11 +1819,6 @@ impl MoeMusicGuiApp {
                             .clicked()
                         {
                             self.search_source = kind;
-                            if kind == SearchSourceFilter::Local {
-                                self.mode = ViewMode::Library;
-                                self.previous_mode = ViewMode::Library;
-                                self.library_filter = self.search_input.clone();
-                            }
                         }
                     }
                 });
@@ -2951,11 +2931,29 @@ impl MoeMusicGuiApp {
         }
 
         ui.add_space(2.0);
-        let filter_w = ui.available_width().max(100.0);
-        ui.add(
-            egui::TextEdit::singleline(&mut self.library_filter)
-                .hint_text(t.lib_filter_hint)
-                .desired_width(filter_w),
+        ui.allocate_ui_with_layout(
+            Vec2::new(ui.available_width(), 22.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
+                if !self.library_filter.is_empty() {
+                    let clear_btn =
+                        egui::Button::new(RichText::new("×").color(palette.text_muted).strong())
+                            .fill(palette.bg_recessed)
+                            .stroke(border_stroke(palette.border))
+                            .corner_radius(CornerRadius::ZERO)
+                            .min_size(Vec2::new(20.0, 22.0));
+                    if ui.add(clear_btn).clicked() {
+                        self.library_filter.clear();
+                    }
+                }
+                let filter_w = ui.available_width().max(80.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.library_filter)
+                        .hint_text(t.lib_filter_hint)
+                        .desired_width(filter_w),
+                );
+            },
         );
 
         draw_hline(ui, palette.border);
@@ -6384,10 +6382,11 @@ impl MoeMusicGuiApp {
                         );
                         for (id, label) in [
                             ("", "NONE"),
+                            ("zen", "ZEN"),
+                            ("firefox", "FIREFOX"),
                             ("orion", "ORION"),
                             ("safari", "SAFARI"),
                             ("chrome", "CHROME"),
-                            ("firefox", "FIREFOX"),
                             ("brave", "BRAVE"),
                             ("edge", "EDGE"),
                             ("arc", "ARC"),

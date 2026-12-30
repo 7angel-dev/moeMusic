@@ -414,20 +414,61 @@ impl<'a> YtDlpCookies<'a> {
 ///   and custom `browser:profile` specs pass through directly.
 /// - `"orion"` (macOS WebKit browser by Kagi) probes standard Orion `Cookies.binarycookies` paths and maps to `safari:<path>`.
 /// - `"arc"` (macOS Chromium browser) probes Arc's profile directory and maps to `chrome:<path>`.
+/// - `"zen"` (Zen Browser, Firefox/Gecko fork) probes Zen profile directories containing `cookies.sqlite` and maps to `firefox:<profile_dir>`.
 pub fn resolve_ytdlp_cookies_browser_arg(browser: &str) -> Option<String> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    resolve_ytdlp_cookies_browser_arg_with_home(browser, home.as_deref())
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    let xdg_config_home = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from);
+    let appdata = std::env::var_os("APPDATA").map(PathBuf::from);
+    resolve_ytdlp_cookies_browser_arg_with_env(
+        browser,
+        home.as_deref(),
+        xdg_config_home.as_deref(),
+        appdata.as_deref(),
+    )
 }
 
+#[cfg(test)]
 fn resolve_ytdlp_cookies_browser_arg_with_home(
     browser: &str,
     home: Option<&Path>,
+) -> Option<String> {
+    resolve_ytdlp_cookies_browser_arg_with_env(browser, home, None, None)
+}
+
+fn resolve_ytdlp_cookies_browser_arg_with_env(
+    browser: &str,
+    home: Option<&Path>,
+    xdg_config_home: Option<&Path>,
+    appdata: Option<&Path>,
 ) -> Option<String> {
     let trimmed = browser.trim();
     if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
         return None;
     }
-    if trimmed.contains(':') {
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        if prefix.eq_ignore_ascii_case("zen") {
+            let custom = Path::new(rest.trim());
+            let resolved = resolve_zen_profile_in_root(custom)
+                .or_else(|| custom.is_dir().then(|| custom.to_path_buf()));
+            if let Some(dir) = resolved {
+                crate::log_info!(
+                    LogCategory::Download,
+                    "YT-DLP",
+                    "resolved custom Zen profile -> firefox:{}",
+                    dir.display()
+                );
+                return Some(format!("firefox:{}", dir.display()));
+            }
+            crate::log_warn!(
+                LogCategory::Download,
+                "YT-DLP",
+                "custom Zen profile path not found: {}",
+                custom.display()
+            );
+            return None;
+        }
         return Some(trimmed.to_owned());
     }
 
@@ -435,6 +476,29 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
     match lower.as_str() {
         "safari" | "chrome" | "firefox" | "brave" | "edge" | "chromium" | "opera" | "vivaldi"
         | "whale" => Some(lower),
+        "zen" => {
+            let home_dir = home?;
+            if let Some(profile_dir) = resolve_zen_profile_dir(home_dir, xdg_config_home, appdata) {
+                crate::log_info!(
+                    LogCategory::Download,
+                    "YT-DLP",
+                    "resolved Zen Browser profile -> firefox:{}",
+                    profile_dir.display()
+                );
+                return Some(format!("firefox:{}", profile_dir.display()));
+            }
+            let checked: Vec<String> = zen_candidate_roots(home_dir, xdg_config_home, appdata)
+                .into_iter()
+                .map(|p| p.display().to_string())
+                .collect();
+            crate::log_warn!(
+                LogCategory::Download,
+                "YT-DLP",
+                "Zen Browser profile with cookies.sqlite not found (checked: {})",
+                checked.join(", ")
+            );
+            None
+        }
         "orion" => {
             let home_dir = home?;
             let http_storages = home_dir.join("Library").join("HTTPStorages");
@@ -560,6 +624,199 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
         }
         _ => Some(trimmed.to_owned()),
     }
+}
+
+fn zen_candidate_roots(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    appdata: Option<&Path>,
+) -> Vec<PathBuf> {
+    let mut roots = Vec::with_capacity(8);
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_support = home.join("Library").join("Application Support");
+        roots.push(app_support.join("zen"));
+        roots.push(app_support.join("ZenBrowser"));
+    }
+
+    #[cfg(target_os = "windows")]
+    if let Some(ad) = appdata {
+        roots.push(ad.join("zen"));
+        roots.push(ad.join("ZenBrowser"));
+    }
+    #[cfg(not(target_os = "windows"))]
+    let _ = appdata;
+
+    // Linux native, XDG (Zen 1.18.6b+), and Flatpak (current + legacy app IDs).
+    roots.push(home.join(".zen"));
+    let xdg_zen = xdg_config_home
+        .map(|x| x.join("zen"))
+        .unwrap_or_else(|| home.join(".config").join("zen"));
+    roots.push(xdg_zen);
+    let var_app = home.join(".var").join("app");
+    let flathub_cur = var_app.join("app.zen_browser.zen");
+    roots.push(flathub_cur.join(".zen"));
+    roots.push(flathub_cur.join("config").join("zen"));
+    let flathub_old = var_app.join("io.github.zen_browser.zen");
+    roots.push(flathub_old.join(".zen"));
+    roots.push(flathub_old.join("config").join("zen"));
+
+    roots
+}
+
+/// Resolves the active Zen Browser profile directory containing `cookies.sqlite`.
+pub fn resolve_zen_profile_dir(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+    appdata: Option<&Path>,
+) -> Option<PathBuf> {
+    for root in zen_candidate_roots(home, xdg_config_home, appdata) {
+        if !root.is_dir() {
+            continue;
+        }
+        if let Some(profile) = resolve_zen_profile_in_root(&root) {
+            return Some(profile);
+        }
+    }
+    None
+}
+
+fn join_relative_segments(base: &Path, rel: &str) -> PathBuf {
+    let mut out = base.to_path_buf();
+    for seg in rel.split(['/', '\\']) {
+        let s = seg.trim();
+        if !s.is_empty() && s != "." {
+            out.push(s);
+        }
+    }
+    out
+}
+
+fn resolve_zen_profile_in_root(root: &Path) -> Option<PathBuf> {
+    if root.join("cookies.sqlite").is_file() {
+        return Some(root.to_path_buf());
+    }
+
+    // 1. Check `installs.ini` for `Default=<path>`.
+    let installs_ini = root.join("installs.ini");
+    if let Ok(content) = std::fs::read_to_string(&installs_ini) {
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if let Some((k, v)) = line.split_once('=')
+                && k.trim().eq_ignore_ascii_case("Default")
+            {
+                let val = v.trim();
+                if !val.is_empty() {
+                    let cand = if Path::new(val).is_absolute() {
+                        PathBuf::from(val)
+                    } else {
+                        join_relative_segments(root, val)
+                    };
+                    if cand.join("cookies.sqlite").is_file() {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+
+    // 2. Check `profiles.ini` (`[ProfileN]` sections, preferring `Default=1`).
+    let profiles_ini = root.join("profiles.ini");
+    if let Ok(content) = std::fs::read_to_string(&profiles_ini) {
+        struct IniProfile {
+            path: String,
+            is_relative: bool,
+            is_default: bool,
+        }
+        let mut profiles: Vec<IniProfile> = Vec::new();
+        let mut current: Option<IniProfile> = None;
+
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                if let Some(prev) = current.take()
+                    && !prev.path.is_empty()
+                {
+                    profiles.push(prev);
+                }
+                let sec = &line[1..line.len() - 1];
+                if sec.to_ascii_lowercase().starts_with("profile") {
+                    current = Some(IniProfile {
+                        path: String::new(),
+                        is_relative: true,
+                        is_default: false,
+                    });
+                }
+                continue;
+            }
+            if let Some(ref mut prof) = current
+                && let Some((k, v)) = line.split_once('=')
+            {
+                let key = k.trim();
+                let val = v.trim();
+                if key.eq_ignore_ascii_case("Path") {
+                    prof.path = val.to_owned();
+                } else if key.eq_ignore_ascii_case("IsRelative") {
+                    prof.is_relative = val != "0";
+                } else if key.eq_ignore_ascii_case("Default") {
+                    prof.is_default = val == "1";
+                }
+            }
+        }
+        if let Some(last) = current
+            && !last.path.is_empty()
+        {
+            profiles.push(last);
+        }
+
+        // Check `Default=1` profiles first, then remaining profiles.
+        for want_default in [true, false] {
+            for prof in profiles.iter().filter(|p| p.is_default == want_default) {
+                let cand = if prof.is_relative {
+                    join_relative_segments(root, &prof.path)
+                } else {
+                    PathBuf::from(&prof.path)
+                };
+                if cand.join("cookies.sqlite").is_file() {
+                    return Some(cand);
+                }
+            }
+        }
+    }
+
+    // 3. Fallback: scan direct children of `<root>` and `<root>/Profiles` for `cookies.sqlite`,
+    // preferring the newest `cookies.sqlite` mtime (and `default` in directory name on ties).
+    let scan_dirs = [root.to_path_buf(), root.join("Profiles")];
+    let mut found: Vec<(std::time::SystemTime, bool, PathBuf)> = Vec::new();
+    for dir in scan_dirs {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let cookie_db = path.join("cookies.sqlite");
+            if let Ok(meta) = std::fs::metadata(&cookie_db)
+                && meta.is_file()
+            {
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                let is_default_name = entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .contains("default");
+                found.push((mtime, is_default_name, path));
+            }
+        }
+    }
+    found.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)));
+    found.into_iter().next().map(|(_, _, p)| p)
 }
 
 fn apply_cookie_args(cmd: &mut Command, cookies: YtDlpCookies<'_>) {
@@ -1163,6 +1420,91 @@ mod tests {
         let resolved =
             resolve_ytdlp_cookies_browser_arg_with_home("orion", Some(&fake_home)).unwrap();
         assert_eq!(resolved, format!("safari:{}", orion_cookie.display()));
+
+        let _ = std::fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn resolves_zen_native_linux_via_profiles_ini_default() {
+        let fake_home =
+            std::env::temp_dir().join(format!("moemusic-zen-native-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fake_home);
+
+        let zen_root = fake_home.join(".zen");
+        let prof_alt = zen_root.join("aaa111.other");
+        let prof_def = zen_root.join("bbb222.default-release");
+        std::fs::create_dir_all(&prof_alt).unwrap();
+        std::fs::create_dir_all(&prof_def).unwrap();
+        std::fs::write(prof_alt.join("cookies.sqlite"), b"alt").unwrap();
+        std::fs::write(prof_def.join("cookies.sqlite"), b"def").unwrap();
+        std::fs::write(
+            zen_root.join("profiles.ini"),
+            "[Profile0]\nName=Other\nIsRelative=1\nPath=aaa111.other\n\n[Profile1]\nName=Default\nIsRelative=1\nPath=bbb222.default-release\nDefault=1\n",
+        )
+        .unwrap();
+
+        let resolved =
+            resolve_ytdlp_cookies_browser_arg_with_env("zen", Some(&fake_home), None, None)
+                .unwrap();
+        assert_eq!(resolved, format!("firefox:{}", prof_def.display()));
+
+        let _ = std::fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn falls_back_to_zen_xdg_and_flatpak_roots() {
+        let fake_home =
+            std::env::temp_dir().join(format!("moemusic-zen-xdg-fp-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fake_home);
+
+        // 1. Flatpak root when neither ~/.zen nor ~/.config/zen exists.
+        let fp_prof = fake_home
+            .join(".var")
+            .join("app")
+            .join("app.zen_browser.zen")
+            .join(".zen")
+            .join("fp123.default");
+        std::fs::create_dir_all(&fp_prof).unwrap();
+        std::fs::write(fp_prof.join("cookies.sqlite"), b"fp").unwrap();
+
+        let resolved_fp =
+            resolve_ytdlp_cookies_browser_arg_with_env("zen", Some(&fake_home), None, None)
+                .unwrap();
+        assert_eq!(resolved_fp, format!("firefox:{}", fp_prof.display()));
+
+        // 2. XDG ~/.config/zen takes priority over Flatpak when present.
+        let xdg_prof = fake_home.join(".config").join("zen").join("xdg456.default");
+        std::fs::create_dir_all(&xdg_prof).unwrap();
+        std::fs::write(xdg_prof.join("cookies.sqlite"), b"xdg").unwrap();
+
+        let resolved_xdg =
+            resolve_ytdlp_cookies_browser_arg_with_env("zen", Some(&fake_home), None, None)
+                .unwrap();
+        assert_eq!(resolved_xdg, format!("firefox:{}", xdg_prof.display()));
+
+        let _ = std::fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn picks_newest_zen_cookies_sqlite_when_profiles_ini_absent() {
+        let fake_home =
+            std::env::temp_dir().join(format!("moemusic-zen-mtime-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&fake_home);
+
+        let zen_root = fake_home.join(".zen");
+        let older = zen_root.join("Profiles").join("old111.profile");
+        let newer = zen_root.join("Profiles").join("new222.default");
+        std::fs::create_dir_all(&older).unwrap();
+        std::fs::create_dir_all(&newer).unwrap();
+        std::fs::write(older.join("cookies.sqlite"), b"old").unwrap();
+        // Ensure distinct mtime on filesystems with coarse timestamp resolution.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(newer.join("cookies.sqlite"), b"new").unwrap();
+
+        let resolved =
+            resolve_ytdlp_cookies_browser_arg_with_env("zen", Some(&fake_home), None, None)
+                .unwrap();
+        assert_eq!(resolved, format!("firefox:{}", newer.display()));
 
         let _ = std::fs::remove_dir_all(&fake_home);
     }
