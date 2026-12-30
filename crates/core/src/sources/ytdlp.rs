@@ -437,9 +437,10 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
         | "whale" => Some(lower),
         "orion" => {
             let home_dir = home?;
+            let http_storages = home_dir.join("Library").join("HTTPStorages");
             let primary_candidates = [
-                home_dir.join("Library/HTTPStorages/com.kagi.kagimacOS.binarycookies"),
-                home_dir.join("Library/HTTPStorages/com.kagi.kagimacOS.RC.binarycookies"),
+                http_storages.join("com.kagi.kagimacOS.binarycookies"),
+                http_storages.join("com.kagi.kagimacOS.RC.binarycookies"),
             ];
             for cand in primary_candidates {
                 if cand.is_file() {
@@ -455,7 +456,6 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
 
             // Scan ~/Library/HTTPStorages/ for non-PrivateBrowsing com.kagi.kagimacOS*.binarycookies
             // (preferring the most recently modified non-empty profile cookie file).
-            let http_storages = home_dir.join("Library/HTTPStorages");
             if let Ok(entries) = std::fs::read_dir(&http_storages) {
                 let mut profile_matches: Vec<(std::time::SystemTime, u64, PathBuf)> = Vec::new();
                 for entry in entries.flatten() {
@@ -492,9 +492,19 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
 
             // Fallback to legacy Orion / WebKit paths.
             let legacy_candidates = [
-                home_dir.join("Library/Cookies/com.kagi.kagimacOS.binarycookies"),
-                home_dir.join("Library/HTTPStorages/com.kagi.kagimacOS/Cookies.binarycookies"),
-                home_dir.join("Library/Application Support/Orion/Defaults/Cookies.binarycookies"),
+                home_dir
+                    .join("Library")
+                    .join("Cookies")
+                    .join("com.kagi.kagimacOS.binarycookies"),
+                http_storages
+                    .join("com.kagi.kagimacOS")
+                    .join("Cookies.binarycookies"),
+                home_dir
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Orion")
+                    .join("Defaults")
+                    .join("Cookies.binarycookies"),
             ];
             for cand in legacy_candidates {
                 if cand.is_file() {
@@ -518,8 +528,17 @@ fn resolve_ytdlp_cookies_browser_arg_with_home(
         "arc" => {
             let home_dir = home?;
             let arc_candidates = [
-                home_dir.join("Library/Application Support/Arc/User Data/Default"),
-                home_dir.join("Library/Application Support/Arc/User Data"),
+                home_dir
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Arc")
+                    .join("User Data")
+                    .join("Default"),
+                home_dir
+                    .join("Library")
+                    .join("Application Support")
+                    .join("Arc")
+                    .join("User Data"),
             ];
             for cand in arc_candidates {
                 if cand.is_dir() {
@@ -1123,7 +1142,7 @@ mod tests {
 
         let fake_home =
             std::env::temp_dir().join(format!("moemusic-orion-test-{}", std::process::id()));
-        let storages = fake_home.join("Library/HTTPStorages");
+        let storages = fake_home.join("Library").join("HTTPStorages");
         std::fs::create_dir_all(&storages).unwrap();
 
         // PrivateBrowsing cookie file must be ignored.
