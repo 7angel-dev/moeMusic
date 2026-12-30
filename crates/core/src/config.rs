@@ -132,6 +132,37 @@ impl VisualizerMode {
     }
 }
 
+/// Frame-rate throttling policy when the desktop window is unfocused (but not minimized).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UnfocusedFpsMode {
+    #[default]
+    Eco,
+    Smooth15,
+    Full,
+}
+
+impl UnfocusedFpsMode {
+    pub const fn all() -> [Self; 3] {
+        [Self::Eco, Self::Smooth15, Self::Full]
+    }
+
+    /// Resolves the unfocused repaint interval in milliseconds for `PLAYER` / Mini-Player.
+    pub const fn repaint_interval_ms(self, visualizer_fps: u8) -> u64 {
+        match self {
+            Self::Eco => 250,
+            Self::Smooth15 => 66,
+            Self::Full => {
+                if visualizer_fps >= 60 {
+                    16
+                } else {
+                    33
+                }
+            }
+        }
+    }
+}
+
 /// Visual button label style for transport and action buttons.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -295,6 +326,8 @@ pub struct AppConfig {
     pub player_visualizer: VisualizerMode,
     #[serde(default = "default_visualizer_fps")]
     pub visualizer_fps: u8,
+    #[serde(default)]
+    pub unfocused_fps: UnfocusedFpsMode,
     #[serde(default = "default_true")]
     pub disable_upload: bool,
     #[serde(default = "default_true")]
@@ -374,6 +407,7 @@ impl Default for AppConfig {
             player_cover_tint_strength: DEFAULT_PLAYER_COVER_TINT,
             player_visualizer: VisualizerMode::default(),
             visualizer_fps: DEFAULT_VISUALIZER_FPS,
+            unfocused_fps: UnfocusedFpsMode::default(),
             disable_upload: true,
             enable_torrent_search: true,
             enable_jacred: true,
@@ -681,5 +715,18 @@ auto_clean_tags = false
 
         cfg.lyrics_translate_target = "zh-CN".to_owned();
         assert_eq!(cfg.resolved_lyrics_translate_target(), "zh-cn");
+    }
+
+    #[test]
+    fn resolves_unfocused_fps_mode_defaults_and_intervals() {
+        let partial: AppConfig = toml::from_str("theme = \"modular\"\n").unwrap();
+        assert_eq!(partial.unfocused_fps, UnfocusedFpsMode::Eco);
+
+        assert_eq!(UnfocusedFpsMode::Eco.repaint_interval_ms(30), 250);
+        assert_eq!(UnfocusedFpsMode::Eco.repaint_interval_ms(60), 250);
+        assert_eq!(UnfocusedFpsMode::Smooth15.repaint_interval_ms(30), 66);
+        assert_eq!(UnfocusedFpsMode::Smooth15.repaint_interval_ms(60), 66);
+        assert_eq!(UnfocusedFpsMode::Full.repaint_interval_ms(30), 33);
+        assert_eq!(UnfocusedFpsMode::Full.repaint_interval_ms(60), 16);
     }
 }

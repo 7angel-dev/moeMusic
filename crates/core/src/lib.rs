@@ -35,7 +35,7 @@ pub use config::{
     DEFAULT_BG_ART_STRENGTH, DEFAULT_CROSSFADE_SECS, DEFAULT_DOWNLOAD_FORMAT,
     DEFAULT_JACRED_API_KEY, DEFAULT_JACRED_URL, DEFAULT_NYAA_URL, DEFAULT_PLAYER_COVER_TINT,
     DEFAULT_SMOOTH_PAUSE_MS, DEFAULT_THEME, DEFAULT_VOLUME, FeatPolicy, LyricsBackdropMode,
-    PlayerCoverMode, VisualizerMode, default_library_dir, project_dirs,
+    PlayerCoverMode, UnfocusedFpsMode, VisualizerMode, default_library_dir, project_dirs,
 };
 pub use cover_art::{
     cover_bytes_to_ascii, cover_bytes_to_braille, decode_cover_rgba_resized, extract_cover_bytes,

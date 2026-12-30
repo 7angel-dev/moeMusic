@@ -10,8 +10,8 @@ use moemusic_core::{
     LibrarySnapshot, LogCategory, LogLevel, LyricsBackdropMode, LyricsResult, LyricsSource,
     OrganizeSummary, PlaybackStatus, PlayerCoverMode, QueueSnapshot, RepeatMode, SearchResultItem,
     SearchSourceFilter, SleepTimerMode, SleepTimerSnapshot, SourceKind, SourceReport, Texts,
-    TorrentAudioFile, TrackMeta, TrackTagEdit, TranslatedLyrics, VisualizerMode, active_line_index,
-    arts_dir, clear_global_logs, decode_braille_mask, decode_cover_rgba_resized,
+    TorrentAudioFile, TrackMeta, TrackTagEdit, TranslatedLyrics, UnfocusedFpsMode, VisualizerMode,
+    active_line_index, arts_dir, clear_global_logs, decode_braille_mask, decode_cover_rgba_resized,
     default_library_dir, delete_bg_art, detect_ffmpeg, detect_ytdlp, extract_cover_bytes,
     format_bytes, format_duration, format_global_logs, global_logs_filtered,
     global_warn_err_counts, is_braille_art, is_direct_audio_url, is_magnet_uri,
@@ -4594,12 +4594,13 @@ impl MoeMusicGuiApp {
             .unwrap_or(0.016);
         self.lyrics_last_frame = Some(now);
         let focused = ctx.input(|i| i.focused);
+        let animate_visuals = focused || self.config.unfocused_fps != UnfocusedFpsMode::Eco;
         let lctx = LyricVisualizerContext {
             synced: &self.lyrics_result.data.synced,
             position_secs: self.telemetry.position_secs,
             offset_secs: self.lyrics_offset_secs,
         };
-        if focused {
+        if animate_visuals {
             self.visualizer_animating =
                 self.visualizer_state.step(&self.telemetry, Some(&lctx), dt);
             self.lyrics_backdrop_animating = self.lyrics_backdrop_state.step(
@@ -6071,6 +6072,29 @@ impl MoeMusicGuiApp {
 
                     ui.add_space(4.0);
                     ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(t.lbl_unfocused_fps).color(palette.text_muted))
+                            .on_hover_text(t.tip_unfocused_fps);
+                        for (umode, label) in [
+                            (UnfocusedFpsMode::Eco, t.unfocused_fps_eco),
+                            (UnfocusedFpsMode::Smooth15, t.unfocused_fps_15),
+                            (UnfocusedFpsMode::Full, t.unfocused_fps_full),
+                        ] {
+                            if option_pill(
+                                ui,
+                                &palette,
+                                label,
+                                self.draft_config.unfocused_fps == umode,
+                            )
+                            .on_hover_text(t.tip_unfocused_fps)
+                            .clicked()
+                            {
+                                self.draft_config.unfocused_fps = umode;
+                            }
+                        }
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
                         ui.label(RichText::new(t.lbl_button_style).color(palette.text_muted));
                         for (bstyle, label) in [
                             (ButtonStyle::Text, t.btn_style_text),
@@ -6562,6 +6586,7 @@ impl MoeMusicGuiApp {
             self.config.player_cover_tint_strength = self.draft_config.player_cover_tint_strength;
             self.config.player_visualizer = self.draft_config.player_visualizer;
             self.config.visualizer_fps = self.draft_config.visualizer_fps;
+            self.config.unfocused_fps = self.draft_config.unfocused_fps;
             self.config.lyrics_backdrop = self.draft_config.lyrics_backdrop;
             self.config.button_style = self.draft_config.button_style;
             self.config.cover_art_bg_mode = self.draft_config.cover_art_bg_mode;
@@ -8009,7 +8034,8 @@ impl eframe::App for MoeMusicGuiApp {
         // Focus-aware & minimized-aware adaptive frame pacing:
         // - Minimized: 0 Hz GPU (audio keeps playing cleanly in background).
         // - Paused/Stopped & settled: 0 Hz CPU/GPU.
-        // - Unfocused while playing: 250 ms (4 Hz) max (>90% GPU reduction).
+        // - Unfocused while playing: respects `config.unfocused_fps` (`Eco` = 250ms/4Hz,
+        //   `Smooth15` = 66ms/15Hz on PLAYER, `Full` = identical to focused pacing).
         // - Focused on PLAYER / Mini-Player while playing:
         //     * 16 ms (60 Hz) ONLY during active lyric scroll glide (~0.4s)
         //     * 33 ms (30 Hz default) or 16 ms (60 Hz opt-in) when visualizer/backdrop active
@@ -8018,6 +8044,8 @@ impl eframe::App for MoeMusicGuiApp {
         // - DEBUG tab idle: 500 ms (2 Hz).
         let minimized = ctx.input(|i| i.viewport().minimized == Some(true));
         let focused = ctx.input(|i| i.focused);
+        let unfocused_mode = self.config.unfocused_fps;
+        let animate_visuals = focused || unfocused_mode != UnfocusedFpsMode::Eco;
         let is_playing = matches!(
             self.telemetry.status,
             PlaybackStatus::Playing | PlaybackStatus::Buffering
@@ -8028,9 +8056,19 @@ impl eframe::App for MoeMusicGuiApp {
             if self.config_dirty {
                 ctx.request_repaint_after(Duration::from_millis(120));
             } else if is_playing {
-                if !focused {
-                    ctx.request_repaint_after(Duration::from_millis(250));
-                } else if self.mode == ViewMode::Player || self.mini_mode {
+                let on_player = self.mode == ViewMode::Player || self.mini_mode;
+                if !focused && unfocused_mode == UnfocusedFpsMode::Eco {
+                    ctx.request_repaint_after(Duration::from_millis(
+                        unfocused_mode.repaint_interval_ms(self.config.visualizer_fps),
+                    ));
+                } else if !focused && unfocused_mode == UnfocusedFpsMode::Smooth15 {
+                    let ms = if on_player {
+                        unfocused_mode.repaint_interval_ms(self.config.visualizer_fps)
+                    } else {
+                        125
+                    };
+                    ctx.request_repaint_after(Duration::from_millis(ms));
+                } else if on_player {
                     let lyrics_gliding = self.mode == ViewMode::Player
                         && self.lyrics_auto_follow
                         && (self.lyrics_target_y - self.lyrics_scroll_y).abs() > 0.75;
@@ -8039,11 +8077,8 @@ impl eframe::App for MoeMusicGuiApp {
                     if lyrics_gliding {
                         ctx.request_repaint_after(Duration::from_millis(16));
                     } else if has_active_fx {
-                        let frame_ms = if self.config.visualizer_fps >= 60 {
-                            16
-                        } else {
-                            33
-                        };
+                        let frame_ms =
+                            UnfocusedFpsMode::Full.repaint_interval_ms(self.config.visualizer_fps);
                         ctx.request_repaint_after(Duration::from_millis(frame_ms));
                     } else {
                         ctx.request_repaint_after(Duration::from_millis(200));
@@ -8051,14 +8086,19 @@ impl eframe::App for MoeMusicGuiApp {
                 } else {
                     ctx.request_repaint_after(Duration::from_millis(125));
                 }
-            } else if focused
+            } else if animate_visuals
                 && self.mode == ViewMode::Player
                 && (self.visualizer_animating
                     || self.lyrics_backdrop_animating
                     || (self.lyrics_auto_follow
                         && (self.lyrics_target_y - self.lyrics_scroll_y).abs() > 0.75))
             {
-                ctx.request_repaint_after(Duration::from_millis(33));
+                let settle_ms = if !focused && unfocused_mode == UnfocusedFpsMode::Smooth15 {
+                    66
+                } else {
+                    33
+                };
+                ctx.request_repaint_after(Duration::from_millis(settle_ms));
             } else if self.settings_saving
                 || self.library_scanning
                 || self.lyrics_loading

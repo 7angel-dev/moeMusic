@@ -2944,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "moemusic"
-version = "1.3.10"
+version = "1.3.11"
 dependencies = [
  "anyhow",
  "clap",
@@ -2955,7 +2955,7 @@ dependencies = [
 
 [[package]]
 name = "moemusic-core"
-version = "1.3.10"
+version = "1.3.11"
 dependencies = [
  "cpal",
  "directories",
@@ -2977,7 +2977,7 @@ dependencies = [
 
 [[package]]
 name = "moemusic-gui"
-version = "1.3.10"
+version = "1.3.11"
 dependencies = [
  "ab_glyph",
  "anyhow",
