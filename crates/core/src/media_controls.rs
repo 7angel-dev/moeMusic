@@ -37,18 +37,53 @@ pub struct OsMediaControls {
 }
 
 impl OsMediaControls {
-    /// Initializes OS media controls and attaches the event listener.
+    /// Initializes OS media controls without a window handle (suitable for macOS/Linux).
     ///
     /// Gracefully returns `Err(CoreError::Media(_))` in headless / unavailable environments
-    /// (e.g. Linux without a D-Bus session) without panicking.
+    /// (e.g. Linux without a D-Bus session, or Windows without an HWND) without panicking.
     pub fn new(action_tx: mpsc::UnboundedSender<MediaAction>) -> Result<Self> {
+        Self::new_with_hwnd(action_tx, None)
+    }
+
+    /// Initializes OS media controls with an optional native Win32 `HWND` (`usize`) for Windows SMTC.
+    ///
+    /// Never panics even if the platform media controls backend is unavailable.
+    pub fn new_with_hwnd(
+        action_tx: mpsc::UnboundedSender<MediaAction>,
+        native_hwnd: Option<usize>,
+    ) -> Result<Self> {
+        #[cfg(target_os = "windows")]
+        let hwnd = match native_hwnd {
+            Some(raw) if raw != 0 => Some(raw as *mut std::ffi::c_void),
+            _ => {
+                let msg = "OS media controls disabled: missing Windows HWND".to_owned();
+                crate::log_warn!(LogCategory::Media, "MEDIA/OS", "{msg}");
+                return Err(CoreError::Media(msg));
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let hwnd = {
+            let _ = native_hwnd;
+            None
+        };
+
         let config = PlatformConfig {
             dbus_name: "moemusic",
             display_name: "moeMusic",
-            hwnd: None,
+            hwnd,
         };
 
-        let mut controls = MediaControls::new(config).map_err(|err| {
+        let created =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| MediaControls::new(config)))
+                .map_err(|_| {
+                let msg =
+                    "OS media controls initialization panicked; continuing without SMTC/MPRIS"
+                        .to_owned();
+                crate::log_warn!(LogCategory::Media, "MEDIA/OS", "{msg}");
+                CoreError::Media(msg)
+            })?;
+
+        let mut controls = created.map_err(|err| {
             let msg = format!("OS media controls unavailable: {err:?}");
             crate::log_warn!(LogCategory::Media, "MEDIA/OS", "{msg}");
             CoreError::Media(msg)

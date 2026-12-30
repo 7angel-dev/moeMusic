@@ -20,3 +20,6 @@ eframe.workspace = true
 image.workspace = true
 moemusic-core.workspace = true
 tokio.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+raw-window-handle = "0.6"

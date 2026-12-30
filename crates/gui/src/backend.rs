@@ -204,6 +204,7 @@ pub enum BackendEvent {
 pub fn spawn_backend(
     handle: &tokio::runtime::Handle,
     egui_ctx: egui::Context,
+    native_hwnd: Option<usize>,
 ) -> (
     mpsc::UnboundedSender<BackendCommand>,
     std_mpsc::Receiver<BackendEvent>,
@@ -211,7 +212,7 @@ pub fn spawn_backend(
     let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
     let (evt_tx, evt_rx) = std_mpsc::channel();
 
-    handle.spawn(run_backend(cmd_rx, evt_tx, egui_ctx));
+    handle.spawn(run_backend(cmd_rx, evt_tx, egui_ctx, native_hwnd));
     (cmd_tx, evt_rx)
 }
 
@@ -253,6 +254,7 @@ struct BackendState {
     cached_torrent_meta: CachedTorrentMeta,
     download_jobs: DownloadJobsMap,
     download_cancels: HashMap<u64, watch::Sender<bool>>,
+    native_hwnd: Option<usize>,
     media_controls: Option<OsMediaControls>,
     ipc_server: Option<IpcServer>,
     discord_rpc: Option<SharedDiscordRpc>,
@@ -265,7 +267,7 @@ struct BackendState {
 }
 
 impl BackendState {
-    fn new() -> Self {
+    fn new(native_hwnd: Option<usize>) -> Self {
         let http_client = build_http_client(None).unwrap_or_else(|_| HttpClient::new());
         Self {
             config: AppConfig::default(),
@@ -280,6 +282,7 @@ impl BackendState {
             cached_torrent_meta: Arc::new(AsyncMutex::new(None)),
             download_jobs: Arc::new(AsyncMutex::new(Vec::new())),
             download_cancels: HashMap::new(),
+            native_hwnd,
             media_controls: None,
             ipc_server: None,
             discord_rpc: None,
@@ -476,7 +479,7 @@ impl BackendState {
     ) {
         if self.config.enable_media_controls {
             if self.media_controls.is_none() {
-                match OsMediaControls::new(media_tx.clone()) {
+                match OsMediaControls::new_with_hwnd(media_tx.clone(), self.native_hwnd) {
                     Ok(mut mc) => {
                         let tel = self.telemetry();
                         if let Some(track) = tel.current_track.as_ref() {
@@ -723,8 +726,9 @@ async fn run_backend(
     mut cmd_rx: mpsc::UnboundedReceiver<BackendCommand>,
     evt_tx: std_mpsc::Sender<BackendEvent>,
     ctx: egui::Context,
+    native_hwnd: Option<usize>,
 ) {
-    let mut state = BackendState::new();
+    let mut state = BackendState::new(native_hwnd);
     let (media_tx, mut media_rx) = mpsc::unbounded_channel::<MediaAction>();
     let (ipc_tx, mut ipc_rx) = mpsc::unbounded_channel::<IpcIncoming>();
     let mut telemetry_tick = tokio::time::interval(TELEMETRY_INTERVAL);

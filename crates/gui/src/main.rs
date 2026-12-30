@@ -54,7 +54,8 @@ fn main() -> Result<()> {
         Box::new(move |cc| {
             install_cjk_fallback_fonts(&cc.egui_ctx);
             apply_modular_theme(&cc.egui_ctx, &initial_preset.palette());
-            let (cmd_tx, evt_rx) = spawn_backend(&rt_handle, cc.egui_ctx.clone());
+            let native_hwnd = extract_native_hwnd(cc);
+            let (cmd_tx, evt_rx) = spawn_backend(&rt_handle, cc.egui_ctx.clone(), native_hwnd);
             Ok(Box::new(MoeMusicGuiApp::new(
                 cmd_tx,
                 evt_rx,
@@ -66,4 +67,19 @@ fn main() -> Result<()> {
     .map_err(|err| anyhow::anyhow!("GUI launch failed (eframe): {err}"))?;
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn extract_native_hwnd(cc: &eframe::CreationContext<'_>) -> Option<usize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    match cc.window_handle().ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(handle.hwnd.get() as usize),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_native_hwnd(_cc: &eframe::CreationContext<'_>) -> Option<usize> {
+    None
 }
