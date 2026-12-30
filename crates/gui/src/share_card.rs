@@ -521,8 +521,9 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
         let script = format!(
             "set the clipboard to (read (POSIX file \"{escaped}\") as \u{00AB}class PNGf\u{00BB})"
         );
-        let status = std::process::Command::new("osascript")
+        let status = moemusic_core::hidden_std_command("osascript")
             .args(["-e", &script])
+            .stdin(std::process::Stdio::null())
             .status()
             .map_err(|err| format!("osascript failed: {err}"))?;
         let _ = std::fs::remove_file(&tmp_path);
@@ -535,8 +536,8 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
-        use std::process::{Command, Stdio};
-        let try_wl = Command::new("wl-copy")
+        use std::process::Stdio;
+        let try_wl = moemusic_core::hidden_std_command("wl-copy")
             .args(["--type", "image/png"])
             .stdin(Stdio::piped())
             .spawn();
@@ -549,9 +550,10 @@ pub fn copy_png_to_clipboard(png_bytes: &[u8]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        let try_xclip = Command::new("xclip")
+        let try_xclip = moemusic_core::hidden_std_command("xclip")
             .args(["-selection", "clipboard", "-t", "image/png", "-i"])
             .arg(&tmp_path)
+            .stdin(Stdio::null())
             .status();
         let _ = std::fs::remove_file(&tmp_path);
         if try_xclip.is_ok_and(|s| s.success()) {

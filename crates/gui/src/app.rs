@@ -662,6 +662,7 @@ impl MoeMusicGuiApp {
                             track_path: path.clone(),
                             lyrics: self.lyrics_result.data.clone(),
                             target_lang: next_tr_target,
+                            is_auto: false,
                         });
                     }
                     self.settings_saving = false;
@@ -833,6 +834,7 @@ impl MoeMusicGuiApp {
                             track_path,
                             lyrics: self.lyrics_result.data.clone(),
                             target_lang: self.effective_translate_lang(),
+                            is_auto: true,
                         });
                     }
                 }
@@ -5051,6 +5053,7 @@ impl MoeMusicGuiApp {
                             track_path: path.clone(),
                             lyrics: self.lyrics_result.data.clone(),
                             target_lang: self.effective_translate_lang(),
+                            is_auto: false,
                         });
                     }
                 }
@@ -5119,6 +5122,7 @@ impl MoeMusicGuiApp {
                             track_path: path.clone(),
                             lyrics: self.lyrics_result.data.clone(),
                             target_lang: next_lang,
+                            is_auto: false,
                         });
                     }
                 }
@@ -8476,7 +8480,10 @@ fn paint_text_cover_art(
 fn read_os_clipboard_text() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("pbpaste").output().ok()?;
+        let out = moemusic_core::hidden_std_command("pbpaste")
+            .stdin(std::process::Stdio::null())
+            .output()
+            .ok()?;
         if !out.status.success() {
             return None;
         }
@@ -8489,7 +8496,10 @@ fn read_os_clipboard_text() -> Option<String> {
             ("xclip", &["-o", "-selection", "clipboard"][..]),
             ("xsel", &["--clipboard", "--output"][..]),
         ] {
-            if let Ok(out) = std::process::Command::new(cmd).args(args).output()
+            if let Ok(out) = moemusic_core::hidden_std_command(cmd)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .output()
                 && out.status.success()
                 && let Ok(text) = String::from_utf8(out.stdout)
                 && !text.trim().is_empty()

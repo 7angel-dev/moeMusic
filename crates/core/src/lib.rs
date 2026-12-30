@@ -14,6 +14,7 @@ pub mod lyrics;
 pub mod media_controls;
 pub mod models;
 pub mod organizer;
+pub mod process;
 pub mod queue;
 pub mod session;
 pub mod sources;
@@ -75,6 +76,7 @@ pub use organizer::{
     OrganizeMode, OrganizeOutcome, OrganizePlanItem, OrganizeSummary, compute_target_path,
     import_and_organize_file, organize_directory, sanitize_path_component,
 };
+pub use process::{hidden_std_command, hidden_tokio_command};
 pub use queue::{PlaybackQueue, QueueSnapshot, collect_audio_paths, is_supported_audio_path};
 pub use session::{PlaybackSessionState, SleepTimerMode, SleepTimerSnapshot};
 pub use sources::{
@@ -93,5 +95,7 @@ pub use tags::{
 };
 pub use tool_installer::{ToolInstallProgress, install_ffmpeg, install_ytdlp, managed_tools_dir};
 pub use translate::{
-    TranslatedLyrics, align_translated_batch, parse_google_translate_json, translate_lyrics,
+    TranslateEndpoint, TranslatedLyrics, align_translated_batch, deduplicate_lines,
+    load_cached_translation, parse_clients5_json, parse_google_mobile_html,
+    parse_google_translate_json, reconstruct_lines, translate_lyrics,
 };

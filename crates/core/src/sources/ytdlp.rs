@@ -616,7 +616,7 @@ async fn search_ytdlp_with_prefix(
     cookies: YtDlpCookies<'_>,
 ) -> Result<Vec<SearchResultItem>> {
     let search_spec = format!("{prefix}{}:{query}", limit.clamp(1, 20));
-    let mut cmd = Command::new(ytdlp_bin);
+    let mut cmd = crate::process::hidden_tokio_command(ytdlp_bin);
     cmd.env("PATH", enriched_child_path());
     cmd.args([
         "--dump-single-json",
@@ -629,7 +629,9 @@ async fn search_ytdlp_with_prefix(
     }
     apply_cookie_args(&mut cmd, cookies);
     cmd.arg(&search_spec);
-    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     let output = tokio::time::timeout(std::time::Duration::from_secs(20), cmd.output())
         .await
@@ -793,7 +795,8 @@ async fn run_ytdlp_download_once(
     let fmt = preferred_format.trim().to_ascii_lowercase();
     let output_tmpl = staging_dir.join("%(title).100s.%(ext)s");
 
-    let mut cmd = Command::new(ytdlp_bin);
+    let mut cmd = crate::process::hidden_tokio_command(ytdlp_bin);
+    cmd.stdin(Stdio::null());
     cmd.env("PATH", enriched_child_path());
     cmd.args([
         "--newline",

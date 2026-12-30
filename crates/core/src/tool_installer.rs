@@ -4,7 +4,6 @@ use std::process::Stdio;
 use tokio::io::AsyncWriteExt;
 #[cfg(target_os = "macos")]
 use tokio::io::{AsyncBufReadExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::mpsc;
 
 use crate::config::project_dirs;
@@ -165,8 +164,9 @@ pub async fn install_ytdlp(
         });
     }
 
-    let ver_out = Command::new(&final_path)
+    let ver_out = crate::process::hidden_tokio_command(&final_path)
         .arg("--version")
+        .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .output()
@@ -241,8 +241,9 @@ pub async fn install_ffmpeg(
             });
         }
 
-        let mut child = Command::new(&brew)
+        let mut child = crate::process::hidden_tokio_command(&brew)
             .args(["install", "ffmpeg"])
+            .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()

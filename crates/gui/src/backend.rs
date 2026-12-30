@@ -86,6 +86,7 @@ pub enum BackendCommand {
         track_path: String,
         lyrics: LyricsData,
         target_lang: String,
+        is_auto: bool,
     },
     SaveSidecarLrc {
         track_path: PathBuf,
@@ -251,6 +252,7 @@ struct BackendState {
     cover_cache: CoverArtCache,
     active_search_abort: Option<tokio::task::AbortHandle>,
     active_open_torrent_abort: Option<tokio::task::AbortHandle>,
+    active_translate_abort: Option<tokio::task::AbortHandle>,
     cached_torrent_meta: CachedTorrentMeta,
     download_jobs: DownloadJobsMap,
     download_cancels: HashMap<u64, watch::Sender<bool>>,
@@ -279,6 +281,7 @@ impl BackendState {
             cover_cache: Arc::new(AsyncMutex::new(HashMap::new())),
             active_search_abort: None,
             active_open_torrent_abort: None,
+            active_translate_abort: None,
             cached_torrent_meta: Arc::new(AsyncMutex::new(None)),
             download_jobs: Arc::new(AsyncMutex::new(Vec::new())),
             download_cancels: HashMap::new(),
@@ -675,6 +678,9 @@ impl BackendState {
                     engine.send(AudioCommand::LoadAndPlay(track.clone()));
                 }
                 self.crossfaded_track_id = None;
+                if let Some(abort) = self.active_translate_abort.take() {
+                    abort.abort();
+                }
                 if let Some(ref mut mc) = self.media_controls {
                     mc.update_track(Some(&track));
                     mc.update_playback(PlaybackStatus::Playing, 0.0);
@@ -1262,11 +1268,38 @@ async fn run_backend(
                         track_path,
                         lyrics,
                         target_lang,
+                        is_auto,
                     } => {
+                        if let Some(abort) = state.active_translate_abort.take() {
+                            abort.abort();
+                        }
                         let http = state.http_client.clone();
                         let tx = evt_tx.clone();
                         let ui_ctx = ctx.clone();
-                        tokio::spawn(async move {
+                        let handle = tokio::spawn(async move {
+                            // Serve disk cache hits instantaneously (0 ms delay) even for auto-translate.
+                            if let Some(cached) = moemusic_core::load_cached_translation(
+                                &lyrics,
+                                &target_lang,
+                                &track_path,
+                            )
+                            .await
+                            {
+                                emit(
+                                    &tx,
+                                    &ui_ctx,
+                                    BackendEvent::LyricsTranslated {
+                                        track_path,
+                                        result: Ok(Box::new(cached)),
+                                    },
+                                );
+                                return;
+                            }
+                            // Debounce automatic online translation by 600 ms so rapid track
+                            // skipping cancels stale tasks before firing any HTTP requests.
+                            if is_auto {
+                                tokio::time::sleep(Duration::from_millis(600)).await;
+                            }
                             let res = translate_lyrics(&http, &lyrics, &target_lang, &track_path)
                                 .await
                                 .map(Box::new)
@@ -1280,6 +1313,7 @@ async fn run_backend(
                                 },
                             );
                         });
+                        state.active_translate_abort = Some(handle.abort_handle());
                     }
                     BackendCommand::SaveSidecarLrc { track_path, lyrics } => {
                         let tx = evt_tx.clone();
