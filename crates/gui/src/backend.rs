@@ -21,8 +21,9 @@ use moemusic_core::{
     default_ipc_socket_path, detect_ffmpeg, detect_ytdlp, download_direct_audio,
     download_online_audio, extract_cover_bytes, fetch_cover_from_coverartarchive,
     finalize_downloaded_files, format_duration, hash_bytes_fnv1a, import_and_organize_file,
-    install_ffmpeg, install_ytdlp, is_direct_audio_url, is_magnet_uri, is_torrent_url_or_file,
-    organize_directory, probe_audio_file, read_track_metadata, save_sidecar_lrc, translate_lyrics,
+    install_deno, install_ffmpeg, install_ytdlp, is_direct_audio_url, is_magnet_uri,
+    is_managed_ytdlp, is_torrent_url_or_file, organize_directory, probe_audio_file,
+    read_track_metadata, resolve_deno_binary, save_sidecar_lrc, translate_lyrics, update_ytdlp,
 };
 use tokio::sync::{Mutex as AsyncMutex, mpsc, oneshot, watch};
 
@@ -78,6 +79,7 @@ pub enum BackendCommand {
     CancelDownload(u64),
     ClearFinishedDownloads,
     InstallTool(String),
+    UpdateYtDlp,
     FetchLyrics {
         track: TrackMeta,
         force_online: bool,
@@ -187,7 +189,10 @@ pub enum BackendEvent {
     },
     ToolsStatus {
         ytdlp_found: bool,
+        ytdlp_managed: bool,
         ffmpeg_found: bool,
+        deno_found: bool,
+        deno_path: Option<String>,
     },
     ToolInstallProgress(ToolInstallProgress),
     ToolInstallFinished {
@@ -812,12 +817,16 @@ async fn run_backend(
                         state
                             .sync_system_integrations(&media_tx, &ipc_tx, &evt_tx, &ctx)
                             .await;
+                        let deno = resolve_deno_binary();
                         emit(
                             &evt_tx,
                             &ctx,
                             BackendEvent::ToolsStatus {
                                 ytdlp_found: detect_ytdlp(&state.config.ytdlp_path).is_some(),
+                                ytdlp_managed: is_managed_ytdlp(&state.config.ytdlp_path),
                                 ffmpeg_found: detect_ffmpeg(),
+                                deno_found: deno.is_some(),
+                                deno_path: deno.map(|p| p.display().to_string()),
                             },
                         );
 
@@ -969,13 +978,17 @@ async fn run_backend(
                                 state
                                     .sync_system_integrations(&media_tx, &ipc_tx, &evt_tx, &ctx)
                                     .await;
+                                let deno = resolve_deno_binary();
                                 emit(
                                     &evt_tx,
                                     &ctx,
                                     BackendEvent::ToolsStatus {
                                         ytdlp_found: detect_ytdlp(&state.config.ytdlp_path)
                                             .is_some(),
+                                        ytdlp_managed: is_managed_ytdlp(&state.config.ytdlp_path),
                                         ffmpeg_found: detect_ffmpeg(),
+                                        deno_found: deno.is_some(),
+                                        deno_path: deno.map(|p| p.display().to_string()),
                                     },
                                 );
                                 if bg_mode_changed
@@ -1208,21 +1221,25 @@ async fn run_backend(
                                 }
                             });
 
-                            let res = if tool == "yt-dlp" {
-                                install_ytdlp(&http, Some(ptx)).await
-                            } else {
-                                install_ffmpeg(Some(ptx)).await
+                            let res = match tool.as_str() {
+                                "yt-dlp" => install_ytdlp(&http, Some(ptx)).await,
+                                "deno" => install_deno(&http, Some(ptx)).await,
+                                _ => install_ffmpeg(Some(ptx)).await,
                             };
                             let _ = prog_task.await;
 
                             match res {
                                 Ok(path) => {
+                                    let deno = resolve_deno_binary();
                                     emit(
                                         &tx,
                                         &ui_ctx,
                                         BackendEvent::ToolsStatus {
                                             ytdlp_found: detect_ytdlp(&ytdlp_custom).is_some(),
+                                            ytdlp_managed: is_managed_ytdlp(&ytdlp_custom),
                                             ffmpeg_found: detect_ffmpeg(),
+                                            deno_found: deno.is_some(),
+                                            deno_path: deno.map(|p| p.display().to_string()),
                                         },
                                     );
                                     emit(
@@ -1246,6 +1263,70 @@ async fn run_backend(
                                         &ui_ctx,
                                         BackendEvent::ToolInstallFinished {
                                             tool,
+                                            ok: false,
+                                            message: err.to_string(),
+                                        },
+                                    );
+                                }
+                            }
+                        });
+                    }
+                    BackendCommand::UpdateYtDlp => {
+                        let http = state.http_client.clone();
+                        let tx = evt_tx.clone();
+                        let ui_ctx = ctx.clone();
+                        let ytdlp_custom = state.config.ytdlp_path.clone();
+                        tokio::spawn(async move {
+                            let (ptx, mut prx) = mpsc::unbounded_channel::<ToolInstallProgress>();
+                            let tx_p = tx.clone();
+                            let ctx_p = ui_ctx.clone();
+                            let prog_task = tokio::spawn(async move {
+                                while let Some(p) = prx.recv().await {
+                                    emit(&tx_p, &ctx_p, BackendEvent::ToolInstallProgress(p));
+                                }
+                            });
+
+                            let res = update_ytdlp(&http, &ytdlp_custom, Some(ptx)).await;
+                            let _ = prog_task.await;
+
+                            match res {
+                                Ok(path) => {
+                                    let deno = resolve_deno_binary();
+                                    emit(
+                                        &tx,
+                                        &ui_ctx,
+                                        BackendEvent::ToolsStatus {
+                                            ytdlp_found: detect_ytdlp(&ytdlp_custom).is_some(),
+                                            ytdlp_managed: is_managed_ytdlp(&ytdlp_custom),
+                                            ffmpeg_found: detect_ffmpeg(),
+                                            deno_found: deno.is_some(),
+                                            deno_path: deno.map(|p| p.display().to_string()),
+                                        },
+                                    );
+                                    emit(
+                                        &tx,
+                                        &ui_ctx,
+                                        BackendEvent::ToolInstallFinished {
+                                            tool: "yt-dlp".to_owned(),
+                                            ok: true,
+                                            message: format!(
+                                                "Updated yt-dlp ({})",
+                                                path.display()
+                                            ),
+                                        },
+                                    );
+                                }
+                                Err(err) => {
+                                    moemusic_core::log_error!(
+                                        LogCategory::System,
+                                        "INSTALL",
+                                        "yt-dlp update failed: {err}"
+                                    );
+                                    emit(
+                                        &tx,
+                                        &ui_ctx,
+                                        BackendEvent::ToolInstallFinished {
+                                            tool: "yt-dlp".to_owned(),
                                             ok: false,
                                             message: err.to_string(),
                                         },

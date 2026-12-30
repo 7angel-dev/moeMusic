@@ -93,7 +93,10 @@ pub use tags::{
     clean_track_tags, normalize_whitespace, parse_featured_artists, read_track_metadata,
     resolve_artist_folder,
 };
-pub use tool_installer::{ToolInstallProgress, install_ffmpeg, install_ytdlp, managed_tools_dir};
+pub use tool_installer::{
+    ToolInstallProgress, install_deno, install_ffmpeg, install_ytdlp, is_managed_ytdlp,
+    managed_tools_dir, resolve_deno_binary, update_ytdlp,
+};
 pub use translate::{
     TranslateEndpoint, TranslatedLyrics, align_translated_batch, deduplicate_lines,
     load_cached_translation, parse_clients5_json, parse_google_mobile_html,

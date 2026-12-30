@@ -60,6 +60,372 @@ fn ytdlp_binary_name() -> &'static str {
     }
 }
 
+fn deno_binary_name() -> &'static str {
+    #[cfg(target_os = "windows")]
+    {
+        "deno.exe"
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        "deno"
+    }
+}
+
+fn deno_release_zip_url() -> &'static str {
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-apple-darwin.zip"
+    }
+    #[cfg(all(target_os = "macos", not(target_arch = "aarch64")))]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-apple-darwin.zip"
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-aarch64-unknown-linux-gnu.zip"
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+    }
+    #[cfg(target_os = "windows")]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-pc-windows-msvc.zip"
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+    {
+        "https://github.com/denoland/deno/releases/latest/download/deno-x86_64-unknown-linux-gnu.zip"
+    }
+}
+
+/// Resolves the `deno` JS runtime binary in priority order:
+/// 1. Managed `<data_dir>/bin/deno(.exe)`
+/// 2. System `PATH`
+/// 3. Common user / package-manager locations (`~/.deno/bin`, `/opt/homebrew/bin`, `/usr/local/bin`, `/usr/bin`)
+pub fn resolve_deno_binary() -> Option<PathBuf> {
+    let bin_name = deno_binary_name();
+    let managed = managed_tools_dir().join(bin_name);
+    if managed.is_file() {
+        return Some(managed);
+    }
+
+    if let Ok(path_var) = std::env::var("PATH") {
+        for dir in std::env::split_paths(&path_var) {
+            let cand = dir.join(bin_name);
+            if cand.is_file() {
+                return Some(cand);
+            }
+        }
+    }
+
+    let home = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from);
+    if let Some(h) = home {
+        let user_deno = h.join(".deno").join("bin").join(bin_name);
+        if user_deno.is_file() {
+            return Some(user_deno);
+        }
+    }
+
+    #[cfg(unix)]
+    for dir in ["/opt/homebrew/bin", "/usr/local/bin", "/usr/bin"] {
+        let cand = PathBuf::from(dir).join(bin_name);
+        if cand.is_file() {
+            return Some(cand);
+        }
+    }
+
+    None
+}
+
+/// Returns `true` if `yt-dlp` is currently resolved from `moeMusic`'s managed bin directory.
+pub fn is_managed_ytdlp(custom_path: &str) -> bool {
+    let managed = managed_tools_dir().join(ytdlp_binary_name());
+    if !managed.is_file() {
+        return false;
+    }
+    crate::sources::detect_ytdlp(custom_path).is_some_and(|resolved| resolved == managed)
+}
+
+/// Updates a managed `yt-dlp` installation via `yt-dlp -U`, falling back to atomic re-download.
+/// Never overwrites system-managed binaries (`/usr/bin/yt-dlp`, Homebrew, etc.).
+pub async fn update_ytdlp(
+    http: &HttpClient,
+    custom_path: &str,
+    progress_tx: Option<mpsc::UnboundedSender<ToolInstallProgress>>,
+) -> Result<PathBuf> {
+    let managed = managed_tools_dir().join(ytdlp_binary_name());
+    if !managed.is_file() {
+        if let Some(sys) = crate::sources::detect_ytdlp(custom_path) {
+            return Err(CoreError::Download(format!(
+                "System yt-dlp detected ({}). Update it via your OS package manager (pacman / brew / winget).",
+                sys.display()
+            )));
+        }
+        return install_ytdlp(http, progress_tx).await;
+    }
+
+    if let Some(ref tx) = progress_tx {
+        let _ = tx.send(ToolInstallProgress {
+            tool: "yt-dlp".to_owned(),
+            percent: 25.0,
+            message: "Updating yt-dlp (-U)...".to_owned(),
+        });
+    }
+
+    let out = crate::process::hidden_tokio_command(&managed)
+        .arg("-U")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await;
+
+    if let Ok(output) = out
+        && output.status.success()
+    {
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        crate::log_info!(
+            LogCategory::System,
+            "INSTALL",
+            "updated managed yt-dlp via -U: {}",
+            crate::logging::snippet_for_log(&stdout, 200)
+        );
+        if let Some(ref tx) = progress_tx {
+            let _ = tx.send(ToolInstallProgress {
+                tool: "yt-dlp".to_owned(),
+                percent: 100.0,
+                message: "yt-dlp is up to date".to_owned(),
+            });
+        }
+        return Ok(managed);
+    }
+
+    crate::log_warn!(
+        LogCategory::System,
+        "INSTALL",
+        "yt-dlp -U failed or unsupported; re-downloading latest release cleanly"
+    );
+    install_ytdlp(http, progress_tx).await
+}
+
+/// Downloads and installs the official `deno` JS runtime into `managed_tools_dir()`.
+pub async fn install_deno(
+    http: &HttpClient,
+    progress_tx: Option<mpsc::UnboundedSender<ToolInstallProgress>>,
+) -> Result<PathBuf> {
+    let dir = managed_tools_dir();
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .map_err(CoreError::Io)?;
+
+    let url = deno_release_zip_url();
+    let bin_name = deno_binary_name();
+    let final_path = dir.join(bin_name);
+    let pid = std::process::id();
+    let zip_path = dir.join(format!(".deno.{pid}.zip"));
+    let extract_dir = dir.join(format!(".deno-extract.{pid}"));
+
+    crate::log_info!(
+        LogCategory::System,
+        "INSTALL",
+        "downloading deno from {url} -> {}",
+        final_path.display()
+    );
+    if let Some(ref tx) = progress_tx {
+        let _ = tx.send(ToolInstallProgress {
+            tool: "deno".to_owned(),
+            percent: 0.0,
+            message: "Connecting to GitHub...".to_owned(),
+        });
+    }
+
+    let mut resp = http
+        .get(url)
+        .send()
+        .await
+        .map_err(|err| CoreError::Network(format!("deno download failed: {err}")))?;
+    if !resp.status().is_success() {
+        return Err(CoreError::Network(format!(
+            "deno download returned HTTP {}",
+            resp.status().as_u16()
+        )));
+    }
+
+    let total = resp.content_length().unwrap_or(0);
+    let mut downloaded = 0u64;
+    let mut file = tokio::fs::File::create(&zip_path)
+        .await
+        .map_err(CoreError::Io)?;
+    while let Some(chunk) = resp
+        .chunk()
+        .await
+        .map_err(|err| CoreError::Network(format!("deno stream error: {err}")))?
+    {
+        file.write_all(&chunk).await.map_err(CoreError::Io)?;
+        downloaded += chunk.len() as u64;
+        if let Some(ref tx) = progress_tx {
+            let pct = if total > 0 {
+                (downloaded as f32 / total as f32 * 85.0).clamp(0.0, 85.0)
+            } else {
+                45.0
+            };
+            let _ = tx.send(ToolInstallProgress {
+                tool: "deno".to_owned(),
+                percent: pct,
+                message: format!("Downloading deno {:.0}%", pct),
+            });
+        }
+    }
+    file.flush().await.map_err(CoreError::Io)?;
+    drop(file);
+
+    if let Some(ref tx) = progress_tx {
+        let _ = tx.send(ToolInstallProgress {
+            tool: "deno".to_owned(),
+            percent: 90.0,
+            message: "Extracting deno archive...".to_owned(),
+        });
+    }
+    let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+    tokio::fs::create_dir_all(&extract_dir)
+        .await
+        .map_err(CoreError::Io)?;
+
+    let extract_res = extract_zip_archive(&zip_path, &extract_dir).await;
+    let _ = tokio::fs::remove_file(&zip_path).await;
+    if let Err(err) = extract_res {
+        let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+        return Err(err);
+    }
+
+    let extracted_bin = extract_dir.join(bin_name);
+    if !extracted_bin.is_file() {
+        let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+        return Err(CoreError::Download(format!(
+            "deno archive did not contain {bin_name}"
+        )));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o755);
+        tokio::fs::set_permissions(&extracted_bin, perms)
+            .await
+            .map_err(CoreError::Io)?;
+    }
+
+    tokio::fs::rename(&extracted_bin, &final_path)
+        .await
+        .map_err(CoreError::Io)?;
+    let _ = tokio::fs::remove_dir_all(&extract_dir).await;
+
+    let ver_out = crate::process::hidden_tokio_command(&final_path)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .output()
+        .await
+        .map_err(|err| CoreError::Download(format!("installed deno failed to start: {err}")))?;
+    if !ver_out.status.success() {
+        return Err(CoreError::Download(format!(
+            "deno verification failed ({})",
+            ver_out.status
+        )));
+    }
+    let version = String::from_utf8_lossy(&ver_out.stdout)
+        .lines()
+        .next()
+        .unwrap_or("deno")
+        .trim()
+        .to_owned();
+    crate::log_info!(
+        LogCategory::System,
+        "INSTALL",
+        "installed {version} at {}",
+        final_path.display()
+    );
+    if let Some(ref tx) = progress_tx {
+        let _ = tx.send(ToolInstallProgress {
+            tool: "deno".to_owned(),
+            percent: 100.0,
+            message: format!("Installed {version}"),
+        });
+    }
+    Ok(final_path)
+}
+
+async fn extract_zip_archive(zip_path: &std::path::Path, dest_dir: &std::path::Path) -> Result<()> {
+    #[cfg(target_os = "windows")]
+    {
+        let script = format!(
+            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
+            zip_path.display().to_string().replace('\'', "''"),
+            dest_dir.display().to_string().replace('\'', "''")
+        );
+        let out = crate::process::hidden_tokio_command("powershell")
+            .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .map_err(|err| CoreError::Download(format!("PowerShell extract failed: {err}")))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(CoreError::Download(format!(
+                "PowerShell Expand-Archive failed: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )))
+        }
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        if let Ok(out) = crate::process::hidden_tokio_command("unzip")
+            .args(["-o"])
+            .arg(zip_path)
+            .arg("-d")
+            .arg(dest_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            && out.status.success()
+        {
+            return Ok(());
+        }
+
+        let py_out = crate::process::hidden_tokio_command("python3")
+            .args(["-m", "zipfile", "-e"])
+            .arg(zip_path)
+            .arg(dest_dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .await
+            .map_err(|err| {
+                CoreError::Download(format!(
+                    "failed to extract zip (need unzip or python3): {err}"
+                ))
+            })?;
+        if py_out.status.success() {
+            Ok(())
+        } else {
+            Err(CoreError::Download(format!(
+                "zip extraction failed: {}",
+                String::from_utf8_lossy(&py_out.stderr).trim()
+            )))
+        }
+    }
+}
+
 /// Downloads the official standalone `yt-dlp` binary into `managed_tools_dir()`,
 /// sets executable permissions on Unix, and verifies `--version`.
 pub async fn install_ytdlp(

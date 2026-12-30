@@ -164,7 +164,10 @@ pub struct MoeMusicGuiApp {
 
     // Optional external tools installer state
     ytdlp_found: bool,
+    ytdlp_managed: bool,
     ffmpeg_found: bool,
+    deno_found: bool,
+    deno_path: Option<String>,
     tool_installing: Option<(String, f32, String)>,
 
     // Library state
@@ -263,6 +266,10 @@ impl MoeMusicGuiApp {
         let initial_volume = initial_config.volume;
         let initial_auto_translate = initial_config.auto_translate_lyrics;
         let initial_ytdlp_found = detect_ytdlp(&initial_config.ytdlp_path).is_some();
+        let initial_ytdlp_managed = moemusic_core::is_managed_ytdlp(&initial_config.ytdlp_path);
+        let initial_deno = moemusic_core::resolve_deno_binary();
+        let initial_deno_found = initial_deno.is_some();
+        let initial_deno_path = initial_deno.map(|p| p.display().to_string());
         let bg_art_list = list_bg_arts(&arts_dir());
         let _ = cmd_tx.send(BackendCommand::Init);
 
@@ -294,7 +301,10 @@ impl MoeMusicGuiApp {
             expanded_torrent_folders: BTreeSet::new(),
             downloads: Vec::new(),
             ytdlp_found: initial_ytdlp_found,
+            ytdlp_managed: initial_ytdlp_managed,
             ffmpeg_found: detect_ffmpeg(),
+            deno_found: initial_deno_found,
+            deno_path: initial_deno_path,
             tool_installing: None,
             library: LibrarySnapshot::default(),
             library_scanning: false,
@@ -881,10 +891,16 @@ impl MoeMusicGuiApp {
                 }
                 BackendEvent::ToolsStatus {
                     ytdlp_found,
+                    ytdlp_managed,
                     ffmpeg_found,
+                    deno_found,
+                    deno_path,
                 } => {
                     self.ytdlp_found = ytdlp_found;
+                    self.ytdlp_managed = ytdlp_managed;
                     self.ffmpeg_found = ffmpeg_found;
+                    self.deno_found = deno_found;
+                    self.deno_path = deno_path;
                 }
                 BackendEvent::ToolInstallProgress(prog) => {
                     self.tool_installing = Some((prog.tool, prog.percent, prog.message));
@@ -6452,23 +6468,132 @@ impl MoeMusicGuiApp {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.draft_config.ytdlp_path)
                                 .hint_text(t.hint_ytdlp_auto)
-                                .desired_width((ui.available_width() - 240.0).max(140.0)),
+                                .desired_width((ui.available_width() - 12.0).max(160.0)),
                         );
-                        let ytdlp_found = detect_ytdlp(&self.draft_config.ytdlp_path).is_some();
-                        let (yt_lbl, yt_c) = if ytdlp_found {
-                            ("[YT-DLP: FOUND]", palette.accent_green)
+                    });
+
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                        let busy = self.tool_installing.is_some();
+
+                        // YT-DLP status + UPDATE (managed) / INSTALL (missing)
+                        let (yt_lbl, yt_c) = if self.ytdlp_found {
+                            ("[YT-DLP: OK]", palette.accent_green)
                         } else {
-                            ("[YT-DLP: NOT FOUND]", palette.accent_amber)
+                            ("[YT-DLP: MISSING]", palette.accent_amber)
                         };
                         ui.label(RichText::new(yt_lbl).color(yt_c).small().strong());
+                        if self.ytdlp_found && self.ytdlp_managed {
+                            let upd_btn = egui::Button::new(
+                                RichText::new(t.btn_update_ytdlp)
+                                    .color(palette.accent_cyan)
+                                    .small()
+                                    .strong(),
+                            )
+                            .fill(palette.bg_recessed)
+                            .stroke(border_stroke(palette.accent_cyan))
+                            .corner_radius(CornerRadius::ZERO);
+                            if ui.add_enabled(!busy, upd_btn).clicked() {
+                                self.tool_installing = Some((
+                                    "yt-dlp".to_owned(),
+                                    0.0,
+                                    "Updating yt-dlp...".to_owned(),
+                                ));
+                                let _ = self.cmd_tx.send(BackendCommand::UpdateYtDlp);
+                            }
+                        } else if !self.ytdlp_found {
+                            let inst_btn = egui::Button::new(
+                                RichText::new(t.btn_install_ytdlp)
+                                    .color(palette.accent_cyan)
+                                    .small()
+                                    .strong(),
+                            )
+                            .fill(palette.bg_recessed)
+                            .stroke(border_stroke(palette.accent_cyan))
+                            .corner_radius(CornerRadius::ZERO);
+                            if ui.add_enabled(!busy, inst_btn).clicked() {
+                                self.tool_installing = Some((
+                                    "yt-dlp".to_owned(),
+                                    0.0,
+                                    "Starting download...".to_owned(),
+                                ));
+                                let _ = self
+                                    .cmd_tx
+                                    .send(BackendCommand::InstallTool("yt-dlp".to_owned()));
+                            }
+                        }
 
-                        let ff_found = detect_ffmpeg();
-                        let (ff_lbl, ff_c) = if ff_found {
-                            ("[FFMPEG: FOUND]", palette.accent_green)
+                        ui.separator();
+
+                        // FFMPEG status + INSTALL (missing)
+                        let (ff_lbl, ff_c) = if self.ffmpeg_found {
+                            ("[FFMPEG: OK]", palette.accent_green)
                         } else {
-                            ("[FFMPEG: NONE]", palette.text_muted)
+                            ("[FFMPEG: MISSING]", palette.text_muted)
                         };
-                        ui.label(RichText::new(ff_lbl).color(ff_c).small());
+                        ui.label(RichText::new(ff_lbl).color(ff_c).small().strong());
+                        if !self.ffmpeg_found {
+                            let inst_btn = egui::Button::new(
+                                RichText::new(t.btn_install_ffmpeg)
+                                    .color(palette.accent_amber)
+                                    .small()
+                                    .strong(),
+                            )
+                            .fill(palette.bg_recessed)
+                            .stroke(border_stroke(palette.accent_amber))
+                            .corner_radius(CornerRadius::ZERO);
+                            if ui.add_enabled(!busy, inst_btn).clicked() {
+                                self.tool_installing = Some((
+                                    "ffmpeg".to_owned(),
+                                    0.0,
+                                    "Starting install...".to_owned(),
+                                ));
+                                let _ = self
+                                    .cmd_tx
+                                    .send(BackendCommand::InstallTool("ffmpeg".to_owned()));
+                            }
+                        }
+
+                        ui.separator();
+
+                        // DENO JS runtime status + INSTALL (missing)
+                        let (deno_lbl, deno_c) = if self.deno_found {
+                            ("[DENO: OK]", palette.accent_green)
+                        } else {
+                            ("[DENO: MISSING]", palette.accent_amber)
+                        };
+                        let deno_tip = match self.deno_path.as_deref() {
+                            Some(p) => format!("{}\n{p}", t.tip_deno_tool),
+                            None => t.tip_deno_tool.to_owned(),
+                        };
+                        ui.label(RichText::new(deno_lbl).color(deno_c).small().strong())
+                            .on_hover_text(deno_tip.clone());
+                        if !self.deno_found {
+                            let inst_btn = egui::Button::new(
+                                RichText::new(t.btn_install_deno)
+                                    .color(palette.accent_cyan)
+                                    .small()
+                                    .strong(),
+                            )
+                            .fill(palette.bg_recessed)
+                            .stroke(border_stroke(palette.accent_cyan))
+                            .corner_radius(CornerRadius::ZERO);
+                            if ui
+                                .add_enabled(!busy, inst_btn)
+                                .on_hover_text(deno_tip)
+                                .clicked()
+                            {
+                                self.tool_installing = Some((
+                                    "deno".to_owned(),
+                                    0.0,
+                                    "Starting deno download...".to_owned(),
+                                ));
+                                let _ = self
+                                    .cmd_tx
+                                    .send(BackendCommand::InstallTool("deno".to_owned()));
+                            }
+                        }
                     });
 
                     if !self.ytdlp_found || !self.ffmpeg_found || self.tool_installing.is_some() {

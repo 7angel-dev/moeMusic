@@ -863,6 +863,77 @@ pub async fn search_soundcloud(
     .await
 }
 
+/// Returns `true` if `url_or_spec` targets YouTube (`youtube.com`, `youtu.be`, `music.youtube.com`, or `ytsearch`).
+pub fn is_youtube_url(url_or_spec: &str) -> bool {
+    let lower = url_or_spec.trim().to_ascii_lowercase();
+    lower.starts_with("ytsearch")
+        || lower.contains("youtube.com/")
+        || lower.contains("youtu.be/")
+        || lower.ends_with("youtube.com")
+        || lower.ends_with("youtu.be")
+}
+
+/// Builds YouTube-specific `yt-dlp` EJS & `deno` JS runtime arguments.
+/// Returns an empty `Vec` for non-YouTube URLs.
+pub fn build_youtube_js_args(url_or_spec: &str, deno_bin: Option<&Path>) -> Vec<String> {
+    if !is_youtube_url(url_or_spec) {
+        return Vec::new();
+    }
+    let mut args = Vec::with_capacity(4);
+    if let Some(deno) = deno_bin {
+        args.push("--js-runtimes".to_owned());
+        args.push(format!("deno:{}", deno.display()));
+    }
+    args.push("--remote-components".to_owned());
+    args.push("ejs:github".to_owned());
+    args
+}
+
+/// Returns `true` if `yt-dlp` stderr indicates an older binary that does not recognize
+/// `--remote-components` or `--js-runtimes`.
+pub fn is_unrecognized_ytdlp_flag_error(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    lower.contains("unrecognized arguments: --remote-components")
+        || lower.contains("unrecognized arguments: --js-runtimes")
+        || lower.contains("no such option: --remote-components")
+        || lower.contains("no such option: --js-runtimes")
+}
+
+/// Extracts the primary `ERROR:` line and up to 3 relevant `WARNING:` diagnostic lines
+/// from `yt-dlp` stderr (JS runtime, challenge solver, remote components, cookies, keyring).
+pub fn extract_ytdlp_diagnostics(stderr_lines: &[String]) -> (String, Vec<String>) {
+    let primary_err = stderr_lines
+        .iter()
+        .find(|l| l.starts_with("ERROR:"))
+        .or_else(|| stderr_lines.last())
+        .cloned()
+        .unwrap_or_else(|| "unknown yt-dlp error".to_owned());
+
+    let mut warnings = Vec::new();
+    for line in stderr_lines {
+        if warnings.len() >= 3 {
+            break;
+        }
+        let lower = line.to_ascii_lowercase();
+        let is_warn = line.starts_with("WARNING:") || lower.contains("warning:");
+        if is_warn
+            && (lower.contains("js runtime")
+                || lower.contains("javascript runtime")
+                || lower.contains("challenge solver")
+                || lower.contains("remote component")
+                || lower.contains("cookies")
+                || lower.contains("sign in")
+                || lower.contains("dpapi")
+                || lower.contains("keyring")
+                || lower.contains("deno")
+                || lower.contains("ejs"))
+        {
+            warnings.push(line.clone());
+        }
+    }
+    (primary_err, warnings)
+}
+
 async fn search_ytdlp_with_prefix(
     ytdlp_bin: &Path,
     prefix: &str,
@@ -871,6 +942,52 @@ async fn search_ytdlp_with_prefix(
     limit: usize,
     proxy_url: Option<&str>,
     cookies: YtDlpCookies<'_>,
+) -> Result<Vec<SearchResultItem>> {
+    match search_ytdlp_with_prefix_inner(
+        ytdlp_bin,
+        prefix,
+        source_label,
+        query,
+        limit,
+        proxy_url,
+        cookies,
+        true,
+    )
+    .await
+    {
+        Ok(res) => Ok(res),
+        Err(err) if is_unrecognized_ytdlp_flag_error(&err.to_string()) => {
+            crate::log_warn!(
+                LogCategory::Search,
+                source_label,
+                "yt-dlp binary is outdated — update yt-dlp in SETTINGS (retrying without JS/EJS flags)"
+            );
+            search_ytdlp_with_prefix_inner(
+                ytdlp_bin,
+                prefix,
+                source_label,
+                query,
+                limit,
+                proxy_url,
+                cookies,
+                false,
+            )
+            .await
+        }
+        Err(err) => Err(err),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn search_ytdlp_with_prefix_inner(
+    ytdlp_bin: &Path,
+    prefix: &str,
+    source_label: &str,
+    query: &str,
+    limit: usize,
+    proxy_url: Option<&str>,
+    cookies: YtDlpCookies<'_>,
+    use_js_flags: bool,
 ) -> Result<Vec<SearchResultItem>> {
     let search_spec = format!("{prefix}{}:{query}", limit.clamp(1, 20));
     let mut cmd = crate::process::hidden_tokio_command(ytdlp_bin);
@@ -881,6 +998,10 @@ async fn search_ytdlp_with_prefix(
         "--no-warnings",
         "--skip-download",
     ]);
+    if use_js_flags {
+        let deno = crate::tool_installer::resolve_deno_binary();
+        cmd.args(build_youtube_js_args(&search_spec, deno.as_deref()));
+    }
     if let Some(proxy) = proxy_url.map(str::trim).filter(|s| !s.is_empty()) {
         cmd.args(["--proxy", proxy]);
     }
@@ -965,6 +1086,7 @@ pub async fn download_online_audio(
         cookies,
         None,
         None,
+        true,
         progress_tx.clone(),
         cancel_rx.clone(),
     )
@@ -972,14 +1094,37 @@ pub async fn download_online_audio(
     {
         Ok(res) => Ok(res),
         Err(err) => {
-            let err_lower = err.to_string().to_ascii_lowercase();
+            let err_str = err.to_string();
+            if is_unrecognized_ytdlp_flag_error(&err_str) {
+                crate::log_warn!(
+                    LogCategory::Download,
+                    "DL/YT-DLP",
+                    "yt-dlp binary is outdated — update yt-dlp in SETTINGS (retrying without JS/EJS flags)"
+                );
+                return run_ytdlp_download_once(
+                    ytdlp_bin,
+                    url,
+                    staging_dir,
+                    preferred_format,
+                    proxy_url,
+                    cookies,
+                    None,
+                    None,
+                    false,
+                    progress_tx,
+                    cancel_rx,
+                )
+                .await;
+            }
+
+            let err_lower = err_str.to_ascii_lowercase();
             let is_bot_check = err_lower.contains("sign in to confirm")
                 || err_lower.contains("not a bot")
                 || err_lower.contains("confirm you're not a bot");
             if is_bot_check && !cookies.is_configured() {
                 crate::log_warn!(
                     LogCategory::Download,
-                    "YT-DLP",
+                    "DL/YT-DLP",
                     "YouTube bot check hit for '{url}'; retrying once with android_vr,tv client"
                 );
                 match run_ytdlp_download_once(
@@ -991,6 +1136,7 @@ pub async fn download_online_audio(
                     cookies,
                     Some("youtube:player_client=android_vr,tv"),
                     None,
+                    true,
                     progress_tx,
                     cancel_rx,
                 )
@@ -998,8 +1144,8 @@ pub async fn download_online_audio(
                 {
                     Ok(res) => return Ok(res),
                     Err(_) => {
-                        let msg = "YouTube bot check: select your browser in SETTINGS -> YT-DLP COOKIES (e.g. orion/safari/chrome) or use SoundCloud/Torrents".to_owned();
-                        crate::log_error!(LogCategory::Download, "YT-DLP", "{msg}");
+                        let msg = "YouTube bot check: select your browser in SETTINGS -> YT-DLP COOKIES (e.g. zen/firefox/orion/safari/chrome) or use SoundCloud/Torrents".to_owned();
+                        crate::log_error!(LogCategory::Download, "DL/YT-DLP", "{msg}");
                         return Err(CoreError::Download(msg));
                     }
                 }
@@ -1008,10 +1154,10 @@ pub async fn download_online_audio(
             if err_lower.contains("requested format is not available") {
                 crate::log_warn!(
                     LogCategory::Download,
-                    "YT-DLP",
+                    "DL/YT-DLP",
                     "format unavailable for '{url}'; retrying once with -f ba/b"
                 );
-                return run_ytdlp_download_once(
+                let retry_res = run_ytdlp_download_once(
                     ytdlp_bin,
                     url,
                     staging_dir,
@@ -1020,10 +1166,28 @@ pub async fn download_online_audio(
                     cookies,
                     None,
                     Some("ba/b"),
+                    true,
                     progress_tx,
                     cancel_rx,
                 )
                 .await;
+                if let Err(retry_err) = retry_res {
+                    let retry_str = retry_err.to_string();
+                    if is_youtube_url(url)
+                        && retry_str
+                            .to_ascii_lowercase()
+                            .contains("requested format is not available")
+                        && crate::tool_installer::resolve_deno_binary().is_none()
+                    {
+                        let hinted = format!(
+                            "{retry_str} | hint: install Deno and update yt-dlp in SETTINGS -> TOOLS for YouTube JS challenges"
+                        );
+                        crate::log_warn!(LogCategory::Download, "DL/YT-DLP", "{hinted}");
+                        return Err(CoreError::Download(hinted));
+                    }
+                    return Err(retry_err);
+                }
+                return retry_res;
             }
 
             Err(err)
@@ -1041,6 +1205,7 @@ async fn run_ytdlp_download_once(
     cookies: YtDlpCookies<'_>,
     extractor_args: Option<&str>,
     format_override: Option<&str>,
+    use_js_flags: bool,
     progress_tx: Option<mpsc::UnboundedSender<DownloadProgress>>,
     mut cancel_rx: Option<watch::Receiver<bool>>,
 ) -> Result<(Vec<PathBuf>, YtDlpMetadataHint)> {
@@ -1058,13 +1223,16 @@ async fn run_ytdlp_download_once(
     cmd.args([
         "--newline",
         "--no-playlist",
-        "--no-warnings",
         "--no-write-info-json",
         "--print-json",
         "--no-simulate",
         "-o",
         &output_tmpl.to_string_lossy(),
     ]);
+    if use_js_flags {
+        let deno = crate::tool_installer::resolve_deno_binary();
+        cmd.args(build_youtube_js_args(url, deno.as_deref()));
+    }
 
     if let Some(ref ff) = ffmpeg_path {
         let format_spec =
@@ -1187,16 +1355,19 @@ async fn run_ytdlp_download_once(
         .map_err(|e| CoreError::Download(format!("yt-dlp wait failed: {e}")))?;
 
     if !status.success() {
-        let primary_err = stderr_lines
-            .iter()
-            .find(|l| l.starts_with("ERROR:"))
-            .or_else(|| stderr_lines.last())
-            .cloned()
-            .unwrap_or_else(|| "unknown yt-dlp error".to_owned());
+        let (primary_err, key_warnings) = extract_ytdlp_diagnostics(&stderr_lines);
+        for w in &key_warnings {
+            crate::log_warn!(
+                LogCategory::Download,
+                "DL/YT-DLP",
+                "{}",
+                crate::logging::snippet_for_log(w, 260)
+            );
+        }
         let full_stderr = stderr_lines.join(" | ");
         crate::log_error!(
             LogCategory::Download,
-            "YT-DLP",
+            "DL/YT-DLP",
             "download failed ({status}) for '{url}' [bin={}]: {}",
             ytdlp_bin.display(),
             crate::logging::snippet_for_log(&full_stderr, 400)
@@ -1507,5 +1678,67 @@ mod tests {
         assert_eq!(resolved, format!("firefox:{}", newer.display()));
 
         let _ = std::fs::remove_dir_all(&fake_home);
+    }
+
+    #[test]
+    fn detects_youtube_urls_and_builds_ejs_deno_args_only_for_youtube() {
+        assert!(is_youtube_url(
+            "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+        ));
+        assert!(is_youtube_url("https://youtu.be/dQw4w9WgXcQ"));
+        assert!(is_youtube_url("https://music.youtube.com/watch?v=abc123"));
+        assert!(is_youtube_url("ytsearch12:daite tank"));
+        assert!(!is_youtube_url("https://soundcloud.com/artist/track"));
+        assert!(!is_youtube_url("scsearch8:daite tank"));
+
+        let fake_deno = PathBuf::from("bin").join("deno");
+        let yt_args = build_youtube_js_args(
+            "https://www.youtube.com/watch?v=abc",
+            Some(fake_deno.as_path()),
+        );
+        assert_eq!(
+            yt_args,
+            vec![
+                "--js-runtimes".to_owned(),
+                format!("deno:{}", fake_deno.display()),
+                "--remote-components".to_owned(),
+                "ejs:github".to_owned(),
+            ]
+        );
+
+        let sc_args = build_youtube_js_args(
+            "https://soundcloud.com/artist/track",
+            Some(fake_deno.as_path()),
+        );
+        assert!(sc_args.is_empty());
+    }
+
+    #[test]
+    fn detects_outdated_ytdlp_unrecognized_flags_and_extracts_key_warnings() {
+        assert!(is_unrecognized_ytdlp_flag_error(
+            "yt-dlp: error: unrecognized arguments: --remote-components ejs:github"
+        ));
+        assert!(is_unrecognized_ytdlp_flag_error(
+            "Usage: yt-dlp [OPTIONS] URL\nyt-dlp: error: no such option: --js-runtimes"
+        ));
+        assert!(!is_unrecognized_ytdlp_flag_error(
+            "ERROR: [youtube] Video unavailable"
+        ));
+
+        let lines = vec![
+            "WARNING: [youtube] No supported JavaScript runtime could be found".to_owned(),
+            "WARNING: [youtube] Some unrelated warning".to_owned(),
+            "WARNING: [youtube] Challenge solver remote components disabled".to_owned(),
+            "WARNING: [youtube] Cookies decryption failed via DPAPI".to_owned(),
+            "WARNING: [youtube] Extra keyring warning ignored past cap of 3".to_owned(),
+            "ERROR: [youtube] abc: Requested format is not available".to_owned(),
+        ];
+        let (err, warns) = extract_ytdlp_diagnostics(&lines);
+        assert_eq!(
+            err,
+            "ERROR: [youtube] abc: Requested format is not available"
+        );
+        assert_eq!(warns.len(), 3);
+        assert!(warns[0].contains("JavaScript runtime") || warns[0].contains("Challenge solver"));
     }
 }

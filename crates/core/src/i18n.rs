@@ -220,6 +220,9 @@ pub struct Texts {
     pub notice_missing_tools: &'static str,
     pub btn_install_ytdlp: &'static str,
     pub btn_install_ffmpeg: &'static str,
+    pub btn_install_deno: &'static str,
+    pub btn_update_ytdlp: &'static str,
+    pub tip_deno_tool: &'static str,
 
     // System integration settings
     pub sec_system_integration: &'static str,
@@ -518,6 +521,9 @@ pub const EN: Texts = Texts {
     notice_missing_tools: "Missing optional tools",
     btn_install_ytdlp: "INSTALL YT-DLP",
     btn_install_ffmpeg: "INSTALL FFMPEG",
+    btn_install_deno: "INSTALL DENO",
+    btn_update_ytdlp: "UPDATE",
+    tip_deno_tool: "Deno JS runtime required by yt-dlp to solve YouTube JS format challenges.",
 
     sec_system_integration: "// SYSTEM INTEGRATION",
     chk_enable_media_controls: "Enable OS Media Widget (Now Playing / MPRIS2)",
@@ -811,6 +817,9 @@ pub const RU: Texts = Texts {
     notice_missing_tools: "Отсутствуют доп. утилиты",
     btn_install_ytdlp: "УСТАНОВИТЬ YT-DLP",
     btn_install_ffmpeg: "УСТАНОВИТЬ FFMPEG",
+    btn_install_deno: "УСТАНОВИТЬ DENO",
+    btn_update_ytdlp: "ОБНОВИТЬ",
+    tip_deno_tool: "JS-рантайм Deno, необходимый yt-dlp для решения JS-челленджей YouTube.",
 
     sec_system_integration: "// СИСТЕМНАЯ ИНТЕГРАЦИЯ",
     chk_enable_media_controls: "Включить системный медиавиджет (Now Playing / MPRIS2)",
