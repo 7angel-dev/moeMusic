@@ -67,9 +67,9 @@ cat > "${BUNDLE_DIR}/Contents/Info.plist" <<'PLIST'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.9</string>
+    <string>1.3.10</string>
     <key>CFBundleVersion</key>
-    <string>1.3.9</string>
+    <string>1.3.10</string>
     <key>LSMinimumSystemVersion</key>
     <string>12.0</string>
     <key>NSHighResolutionCapable</key>

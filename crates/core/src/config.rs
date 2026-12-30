@@ -179,6 +179,10 @@ impl LyricsBackdropMode {
     }
 }
 
+fn default_lyrics_translate_target() -> String {
+    "auto".to_owned()
+}
+
 fn default_player_cover_tint() -> f32 {
     DEFAULT_PLAYER_COVER_TINT
 }
@@ -262,8 +266,11 @@ pub struct AppConfig {
     pub auto_fetch_lyrics: bool,
     #[serde(default)]
     pub auto_translate_lyrics: bool,
-    #[serde(default)]
-    pub lyrics_translate_lang: String,
+    #[serde(
+        default = "default_lyrics_translate_target",
+        alias = "lyrics_translate_lang"
+    )]
+    pub lyrics_translate_target: String,
     #[serde(default)]
     pub lyrics_backdrop: LyricsBackdropMode,
     #[serde(default)]
@@ -354,7 +361,7 @@ impl Default for AppConfig {
             auto_clean_tags: true,
             auto_fetch_lyrics: true,
             auto_translate_lyrics: false,
-            lyrics_translate_lang: String::new(),
+            lyrics_translate_target: default_lyrics_translate_target(),
             lyrics_backdrop: LyricsBackdropMode::default(),
             button_style: ButtonStyle::default(),
             cover_art_bg_mode: CoverArtBgMode::default(),
@@ -440,6 +447,12 @@ impl AppConfig {
             self.crossfade_secs.clamp(0.0, 8.0)
         } else {
             DEFAULT_CROSSFADE_SECS
+        };
+        let tr_target = self.lyrics_translate_target.trim().to_ascii_lowercase();
+        self.lyrics_translate_target = if tr_target.is_empty() {
+            default_lyrics_translate_target()
+        } else {
+            tr_target
         };
     }
 
@@ -536,6 +549,25 @@ impl AppConfig {
     pub fn texts(&self) -> &'static Texts {
         self.language.texts()
     }
+
+    /// Resolves the effective lyrics translation target ISO language code.
+    /// `"auto"` or blank falls back to the active UI language (`"en"` or `"ru"`).
+    pub fn resolved_lyrics_translate_target(&self) -> String {
+        let trimmed = self.lyrics_translate_target.trim().to_ascii_lowercase();
+        if trimmed.is_empty() || trimmed == "auto" {
+            return self.language.code().to_owned();
+        }
+        let clean: String = trimmed
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+            .take(12)
+            .collect();
+        if clean.is_empty() || clean == "auto" {
+            self.language.code().to_owned()
+        } else {
+            clean
+        }
+    }
 }
 
 #[cfg(test)]
@@ -626,5 +658,28 @@ auto_clean_tags = false
         assert_eq!(loaded, AppConfig::default());
 
         let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[test]
+    fn resolves_lyrics_translate_target_independently_of_ui_language() {
+        let mut cfg = AppConfig {
+            language: AppLanguage::En,
+            lyrics_translate_target: "auto".to_owned(),
+            ..Default::default()
+        };
+        assert_eq!(cfg.resolved_lyrics_translate_target(), "en");
+
+        cfg.language = AppLanguage::Ru;
+        assert_eq!(cfg.resolved_lyrics_translate_target(), "ru");
+
+        cfg.language = AppLanguage::En;
+        cfg.lyrics_translate_target = " RU ".to_owned();
+        assert_eq!(cfg.resolved_lyrics_translate_target(), "ru");
+
+        cfg.lyrics_translate_target = "   ".to_owned();
+        assert_eq!(cfg.resolved_lyrics_translate_target(), "en");
+
+        cfg.lyrics_translate_target = "zh-CN".to_owned();
+        assert_eq!(cfg.resolved_lyrics_translate_target(), "zh-cn");
     }
 }

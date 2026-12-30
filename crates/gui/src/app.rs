@@ -380,15 +380,7 @@ impl MoeMusicGuiApp {
     }
 
     fn effective_translate_lang(&self) -> String {
-        let custom = self.config.lyrics_translate_lang.trim();
-        if !custom.is_empty() {
-            custom.to_ascii_lowercase()
-        } else {
-            match self.config.language {
-                AppLanguage::Ru => "ru".to_owned(),
-                AppLanguage::En => "en".to_owned(),
-            }
-        }
+        self.config.resolved_lyrics_translate_target()
     }
 
     fn apply_theme_preset(&mut self, ctx: &egui::Context, preset: ThemePreset) {
@@ -648,14 +640,29 @@ impl MoeMusicGuiApp {
                     self.apply_theme_preset(ctx, preset);
                 }
                 BackendEvent::ConfigSaved { config } => {
+                    let prev_tr_target = self.config.resolved_lyrics_translate_target();
                     let preset = ThemePreset::from_id(&config.theme);
                     self.config = *config;
+                    let next_tr_target = self.config.resolved_lyrics_translate_target();
                     // Never clobber in-progress user edits while another change is debouncing.
                     if !self.config_dirty {
                         self.draft_config = self.config.clone();
                         self.draft_library_dir =
                             self.draft_config.library_dir.display().to_string();
                         self.apply_theme_preset(ctx, preset);
+                    }
+                    if prev_tr_target != next_tr_target
+                        && self.lyrics_translate_enabled
+                        && self.lyrics_result.has_content()
+                        && let Some(ref path) = self.lyrics_track_path
+                    {
+                        self.lyrics_translated = None;
+                        self.lyrics_translating = true;
+                        let _ = self.cmd_tx.send(BackendCommand::TranslateLyrics {
+                            track_path: path.clone(),
+                            lyrics: self.lyrics_result.data.clone(),
+                            target_lang: next_tr_target,
+                        });
                     }
                     self.settings_saving = false;
                     self.last_auto_saved_at = Some(Instant::now());
@@ -5006,27 +5013,32 @@ impl MoeMusicGuiApp {
                     });
                 }
 
-                // Auto-translate toggle pill.
+                // Auto-translate toggle pill (left-click toggles, right-click switches target language).
                 let can_tr = current_track.is_some() && self.lyrics_result.has_content();
                 let tr_lbl = if self.lyrics_translating {
                     t.btn_translating
                 } else {
                     t.btn_translate
                 };
-                if action_button_ext(
+                let resolved_tr = self.effective_translate_lang();
+                let tr_tooltip = format!(
+                    "{} (-> {})",
+                    t.tip_translate_lyrics,
+                    resolved_tr.to_ascii_uppercase()
+                );
+                let tr_resp = action_button_ext(
                     ui,
                     &palette,
                     btn_style,
                     UiIcon::Translate,
                     tr_lbl,
                     None,
-                    t.chk_auto_translate_lyrics,
+                    &tr_tooltip,
                     self.lyrics_translate_enabled,
                     palette.accent_cyan,
                     can_tr,
-                )
-                .clicked()
-                {
+                );
+                if tr_resp.clicked() {
                     self.lyrics_translate_enabled = !self.lyrics_translate_enabled;
                     if self.lyrics_translate_enabled
                         && self.lyrics_translated.is_none()
@@ -5038,6 +5050,74 @@ impl MoeMusicGuiApp {
                             track_path: path.clone(),
                             lyrics: self.lyrics_result.data.clone(),
                             target_lang: self.effective_translate_lang(),
+                        });
+                    }
+                }
+                let mut picked_tr_target: Option<&'static str> = None;
+                tr_resp.context_menu(|ui| {
+                    ui.label(
+                        RichText::new(t.lbl_translate_target)
+                            .color(palette.text_muted)
+                            .small(),
+                    );
+                    ui.separator();
+                    let cur_raw = self
+                        .config
+                        .lyrics_translate_target
+                        .trim()
+                        .to_ascii_lowercase();
+                    for (code, lbl) in [
+                        ("auto", "AUTO"),
+                        ("ru", "RU"),
+                        ("en", "EN"),
+                        ("uk", "UK"),
+                        ("ja", "JA"),
+                        ("es", "ES"),
+                        ("de", "DE"),
+                        ("fr", "FR"),
+                    ] {
+                        let selected = cur_raw == code || (code == "auto" && cur_raw.is_empty());
+                        let text = if selected {
+                            format!("> {lbl}")
+                        } else {
+                            format!("  {lbl}")
+                        };
+                        let color = if selected {
+                            palette.accent_amber
+                        } else {
+                            palette.text_primary
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(text).color(color).small())
+                                    .fill(Color32::TRANSPARENT)
+                                    .stroke(egui::Stroke::NONE)
+                                    .corner_radius(CornerRadius::ZERO),
+                            )
+                            .clicked()
+                        {
+                            picked_tr_target = Some(code);
+                            ui.close();
+                        }
+                    }
+                });
+                if let Some(new_code) = picked_tr_target {
+                    self.config.lyrics_translate_target = new_code.to_owned();
+                    self.draft_config.lyrics_translate_target = new_code.to_owned();
+                    let next_lang = self.effective_translate_lang();
+                    let _ = self
+                        .cmd_tx
+                        .send(BackendCommand::SaveConfig(Box::new(self.config.clone())));
+                    if self.lyrics_result.has_content()
+                        && let Some(ref path) = self.lyrics_track_path
+                    {
+                        self.lyrics_translate_enabled = true;
+                        self.lyrics_translated = None;
+                        self.lyrics_translating = true;
+                        let _ = self.cmd_tx.send(BackendCommand::TranslateLyrics {
+                            track_path: path.clone(),
+                            lyrics: self.lyrics_result.data.clone(),
+                            target_lang: next_lang,
                         });
                     }
                 }
@@ -6129,6 +6209,41 @@ impl MoeMusicGuiApp {
                         &mut self.draft_config.auto_translate_lyrics,
                         t.chk_auto_translate_lyrics,
                     );
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                        ui.label(
+                            RichText::new(t.lbl_translate_target).color(palette.text_muted),
+                        );
+                        let cur_tr = self
+                            .draft_config
+                            .lyrics_translate_target
+                            .trim()
+                            .to_ascii_lowercase();
+                        for (code, lbl) in [
+                            ("auto", "AUTO"),
+                            ("ru", "RU"),
+                            ("en", "EN"),
+                            ("uk", "UK"),
+                            ("ja", "JA"),
+                            ("es", "ES"),
+                            ("de", "DE"),
+                            ("fr", "FR"),
+                        ] {
+                            let active =
+                                cur_tr == code || (code == "auto" && cur_tr.is_empty());
+                            if option_pill(ui, &palette, lbl, active).clicked() {
+                                self.draft_config.lyrics_translate_target = code.to_owned();
+                            }
+                        }
+                        ui.add(
+                            egui::TextEdit::singleline(
+                                &mut self.draft_config.lyrics_translate_target,
+                            )
+                            .hint_text("iso")
+                            .desired_width(64.0),
+                        );
+                    });
                 });
 
                 ui.add_space(6.0);
@@ -6466,6 +6581,7 @@ impl MoeMusicGuiApp {
                 || self.draft_config.torznab_url != prev_draft.torznab_url
                 || self.draft_config.torznab_api_key != prev_draft.torznab_api_key
                 || self.draft_config.discord_client_id != prev_draft.discord_client_id
+                || self.draft_config.lyrics_translate_target != prev_draft.lyrics_translate_target
                 || (self.draft_config.bg_art_strength - prev_draft.bg_art_strength).abs() > 1e-4
                 || (self.draft_config.bg_art_scale - prev_draft.bg_art_scale).abs() > 1e-4
                 || (self.draft_config.player_cover_tint_strength
