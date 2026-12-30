@@ -22,8 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
-            target_label: macos
+          # Temporarily disabled while GitHub macOS runners are stalled
+          # - os: macos-15
+          #   target_label: macos
           - os: ubuntu-latest
             target_label: linux
           - os: windows-latest
