@@ -1,0 +1,20 @@
+[package]
+name = "moemusic"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimalist cross-platform CLI music player and downloader"
+
+[[bin]]
+name = "moemusic"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+moemusic-core.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

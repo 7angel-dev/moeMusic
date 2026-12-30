@@ -1,0 +1,26 @@
+/target/
+/dist/
+*.icns
+*.iconset/
+*.log
+*.bak
+*.swp
+.cache/
+arts/
+.DS_Store
+Thumbs.db
+
+# Local user config, session, and browser cookie exports
+config.toml
+session.json
+cookies.txt
+*.binarycookies
+
+# Stray local media or torrent files
+/*.mp3
+/*.flac
+/*.m4a
+/*.ogg
+/*.wav
+/*.opus
+/*.torrent

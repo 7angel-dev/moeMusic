@@ -1,0 +1,22 @@
+[package]
+name = "moemusic-gui"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Minimalist modular desktop GUI for moeMusic"
+
+[[bin]]
+name = "moemusic-gui"
+path = "src/main.rs"
+
+[dependencies]
+ab_glyph = "0.2.33"
+anyhow.workspace = true
+directories.workspace = true
+eframe.workspace = true
+image.workspace = true
+moemusic-core.workspace = true
+tokio.workspace = true

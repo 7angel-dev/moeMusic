@@ -1,0 +1,27 @@
+[package]
+name = "moemusic-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Core library for moeMusic: config, logging, localization, models, and background art"
+
+[dependencies]
+cpal.workspace = true
+directories.workspace = true
+image.workspace = true
+librqbit.workspace = true
+lofty.workspace = true
+reqwest.workspace = true
+ringbuf.workspace = true
+roxmltree.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+souvlaki.workspace = true
+symphonia.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+toml.workspace = true
+url.workspace = true
